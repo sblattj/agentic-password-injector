@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `fill_email_code` reads several Gmail inboxes: `APINJ_GMAIL_TOKEN_FILE` takes
+  one token file or several joined by the path delimiter (`:` on macOS and
+  Linux). Every inbox is read and merged newest first, each with its own
+  in-memory access token, and an inbox whose token is revoked or missing is
+  skipped instead of failing the call. A single path works as before.
+
 ### Changed
 
 - `apinj-accounts login` waits on an authenticator push or number-match page

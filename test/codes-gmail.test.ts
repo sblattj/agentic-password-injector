@@ -2,7 +2,8 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { gmailSource } from "../src/codes/gmail.ts";
+import { gmailSource, tokenFiles } from "../src/codes/gmail.ts";
+import { delimiter } from "node:path";
 import { CdpError } from "../src/cdp.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "apinj-gmail-"));
@@ -145,5 +146,119 @@ describe("gmailSource", () => {
     writeFileSync(p, "{not json");
     const err = await gmailSource({ tokenFile: p }).fetchSince(0).catch((e) => e);
     expect(err.code).toBe("email_source_error");
+  });
+});
+
+describe("gmailSource with several mailboxes", () => {
+  // Each mailbox has its own valid access token; the fake serves the messages
+  // of whichever mailbox the bearer token belongs to.
+  function mailboxFetch(boxes: Record<string, Record<string, unknown>>, dead: string[] = []) {
+    const auth: string[] = [];
+    const f = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const bearer = (new Headers(init?.headers).get("authorization") ?? "").replace("Bearer ", "");
+      auth.push(bearer);
+      if (dead.includes(bearer)) return new Response("{}", { status: 401 });
+      const box = boxes[bearer];
+      if (!box) return new Response("{}", { status: 403 });
+      if (url.includes("/messages?")) return Response.json({ messages: Object.keys(box).map((id) => ({ id })) });
+      const id = decodeURIComponent(url.split("/messages/")[1]!.split("?")[0]!);
+      return Response.json(box[id]);
+    }) as unknown as typeof fetch;
+    return { f, auth };
+  }
+  const valid = (token: string) => tokenFile({ token, expiry: "2026-11-20T13:00:00Z" });
+  const plain = (at: number, subject: string, text: string) =>
+    msg(at, subject, { mimeType: "text/plain", body: { data: b64u(text) } });
+
+  test("reads every mailbox, merged newest first, each with its own token", async () => {
+    const a = valid("tok-A"), b = valid("tok-B");
+    const { f, auth } = mailboxFetch({
+      "tok-A": { a1: plain(NOW - 30_000, "A old", "code 111111") },
+      "tok-B": { b1: plain(NOW - 10_000, "B new", "code 222222"), b2: plain(NOW - 50_000, "B older", "code 333333") },
+    });
+    const got = await gmailSource({ tokenFile: [a, b], fetch: f, now: () => NOW }).fetchSince(NOW - 60_000);
+    expect(got.map((m) => m.body.split("\n")[0])).toEqual(["B new", "A old", "B older"]);
+    expect(new Set(auth)).toEqual(new Set(["tok-A", "tok-B"]));
+  });
+
+  test("env value split on the path delimiter reads both files", async () => {
+    const a = valid("tok-A"), b = valid("tok-B");
+    const { f } = mailboxFetch({
+      "tok-A": { a1: plain(NOW - 30_000, "A", "code 111111") },
+      "tok-B": { b1: plain(NOW - 10_000, "B", "code 222222") },
+    });
+    const saved = process.env.APINJ_GMAIL_TOKEN_FILE;
+    process.env.APINJ_GMAIL_TOKEN_FILE = `${a}${delimiter} ${b}${delimiter}`;
+    try {
+      const got = await gmailSource({ fetch: f, now: () => NOW }).fetchSince(NOW - 60_000);
+      expect(got.map((m) => m.body.split("\n")[0])).toEqual(["B", "A"]);
+    } finally {
+      if (saved === undefined) delete process.env.APINJ_GMAIL_TOKEN_FILE;
+      else process.env.APINJ_GMAIL_TOKEN_FILE = saved;
+    }
+  });
+
+  test("a single-path env value (the pre-0.8 form) still works", async () => {
+    const a = valid("tok-A");
+    const { f } = mailboxFetch({ "tok-A": { a1: plain(NOW - 30_000, "A", "code 111111") } });
+    const saved = process.env.APINJ_GMAIL_TOKEN_FILE;
+    process.env.APINJ_GMAIL_TOKEN_FILE = a;
+    try {
+      expect(tokenFiles()).toEqual([a]);
+      const got = await gmailSource({ fetch: f, now: () => NOW }).fetchSince(NOW - 60_000);
+      expect(got.map((m) => m.body.split("\n")[0])).toEqual(["A"]);
+    } finally {
+      if (saved === undefined) delete process.env.APINJ_GMAIL_TOKEN_FILE;
+      else process.env.APINJ_GMAIL_TOKEN_FILE = saved;
+    }
+  });
+
+  test("a dead or missing mailbox does not hide the live one", async () => {
+    const dead = valid("tok-dead"), live = valid("tok-B");
+    const { f } = mailboxFetch({ "tok-dead": {}, "tok-B": { b1: plain(NOW - 10_000, "B", "code 222222") } }, ["tok-dead"]);
+    const src = gmailSource({ tokenFile: [dead, join(dir, "absent.json"), live], fetch: f, now: () => NOW });
+    const got = await src.fetchSince(NOW - 60_000);
+    expect(got.map((m) => m.body.split("\n")[0])).toEqual(["B"]);
+  });
+
+  test("all mailboxes failing -> email_source_error if any was reachable, else unavailable", async () => {
+    const dead = valid("tok-dead");
+    const { f } = mailboxFetch({}, ["tok-dead"]);
+    const err = await gmailSource({ tokenFile: [join(dir, "absent.json"), dead], fetch: f, now: () => NOW })
+      .fetchSince(0)
+      .catch((e) => e);
+    expect(err.code).toBe("email_source_error");
+    const err2 = await gmailSource({ tokenFile: [join(dir, "x.json"), join(dir, "y.json")] }).fetchSince(0).catch((e) => e);
+    expect(err2.code).toBe("email_source_unavailable");
+  });
+
+  test("refreshed access tokens are cached per file, never shared", async () => {
+    // Both files expired: each refresh must use that file's own refresh token,
+    // and the minted access token must only be sent for that mailbox.
+    const a = tokenFile({ refresh_token: "r-A" }), b = tokenFile({ refresh_token: "r-B" });
+    const sent: { url: string; bearer: string | null; body?: string }[] = [];
+    const f = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      sent.push({ url, bearer: new Headers(init?.headers).get("authorization"), body: init?.body ? String(init.body) : undefined });
+      if (url.startsWith("https://oauth2.example.test/token")) {
+        const rt = new URLSearchParams(String(init?.body)).get("refresh_token");
+        return Response.json({ access_token: `acc-for-${rt}`, expires_in: 3600 });
+      }
+      return Response.json({ messages: [] });
+    }) as unknown as typeof fetch;
+    const src = gmailSource({ tokenFile: [a, b], fetch: f, now: () => NOW });
+    await src.fetchSince(0);
+    await src.fetchSince(0);
+    const refreshes = sent.filter((s) => s.url.includes("oauth2"));
+    expect(refreshes.length).toBe(2); // second call served from the per-file cache
+    const bearers = new Set(sent.filter((s) => s.url.includes("/messages?")).map((s) => s.bearer));
+    expect(bearers).toEqual(new Set(["Bearer acc-for-r-A", "Bearer acc-for-r-B"]));
+  });
+
+  test("tokenFiles: dedupes, trims, drops empties", () => {
+    expect(tokenFiles(undefined, `/a.json${delimiter}${delimiter} /b.json ${delimiter}/a.json`)).toEqual(["/a.json", "/b.json"]);
+    expect(tokenFiles(undefined, "")).toEqual([]);
+    expect(tokenFiles("/one.json")).toEqual(["/one.json"]);
   });
 });

@@ -924,7 +924,7 @@ register(
   "fill_email_code",
   "Wait (bounded) for the newest one-time code that arrived by email since <since>, and type it into the " +
   "one-time-code field, after an origin match against a saved credential for <domain> and consent. The email " +
-  "source is Gmail via an OAuth token file named by APINJ_GMAIL_TOKEN_FILE. Returns only {filled, reason?}; " +
+  "source is Gmail via OAuth token files named by APINJ_GMAIL_TOKEN_FILE (one per inbox, ':'-joined; all are read). Returns only {filled, reason?}; " +
   "never the code, the message, or the sender.",
   { type: "object", properties: CODE_PROPS, required: ["tabId", "domain"], additionalProperties: false },
   (args) => fillEmailCode(args),
