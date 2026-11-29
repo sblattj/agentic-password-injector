@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { decodeAttributedBody, messagesSource } from "../src/codes/messages.ts";
+import { decodeAttributedBody, messagesAccess, messagesSource } from "../src/codes/messages.ts";
 import { CdpError } from "../src/cdp.ts";
 
 // REAL NSArchiver typedstream bytes, generated on macOS with
@@ -97,6 +97,11 @@ describe("messagesSource", () => {
     const err = await messagesSource({ dbPath: join(dir, "nope", "chat.db") }).fetchSince(0).catch((e) => e);
     expect(err).toBeInstanceOf(CdpError);
     expect(err.code).toBe("messages_access_denied");
+  });
+
+  test("messagesAccess: readable fixture, denied when it cannot be opened", () => {
+    expect(messagesAccess(p)).toBe("readable");
+    expect(messagesAccess(join(dir, "nope", "chat.db"))).toBe("denied");
   });
 
   test("a directory / non-database file maps to a fixed code, never leaking the path", async () => {

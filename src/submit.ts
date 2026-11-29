@@ -1,0 +1,82 @@
+// Submitting a filled login form: a trusted click, then form.requestSubmit() when
+// the click visibly did nothing.
+//
+// Some sign-in pages (seen on an Okta tenant) ignore a scripted `.click()` on
+// their submit/verify button: the field stays filled, no error shows, nothing
+// navigates. `form.requestSubmit(button)` runs the same validation and submit
+// event a real click would, and those pages accept it. So: click, then watch the
+// page for up to `waitMs`; if it is still the same URL with the password field
+// present and filled, fall back once to requestSubmit.
+
+import type { Send } from "./cdp.ts";
+import { GateAbort, type Guard } from "./gated.ts";
+
+/** Default wait before the requestSubmit fallback (ms). `APINJ_SUBMIT_FALLBACK_MS` overrides; 0 disables. */
+export const SUBMIT_FALLBACK_DEFAULT_MS = 3_000;
+const SUBMIT_POLL_MS = 500;
+
+const FORM = `document.querySelector('input[type=password]')?.form`;
+const BUTTON = `f.querySelector('[type=submit],button[type=submit],button')`;
+
+/** Clicks the password form's submit button; returns the page URL at click time, or null when there is no form/button. */
+export const SUBMIT_CLICK_EXPR =
+  `(()=>{const f=${FORM};if(!f)return null;const b=${BUTTON};if(!b)return null;const h=location.href;b.click();return h})()`;
+
+/** True while the click has visibly changed nothing: same URL, password field still there and still filled. */
+export function submitStuckExpr(href: string): string {
+  return `(()=>{if(location.href!==${JSON.stringify(href)})return false;` +
+    `const p=document.querySelector('input[type=password]');return !!(p&&p.form&&p.isConnected&&p.value)})()`;
+}
+
+/** form.requestSubmit(button) when the button is the form's own submit button, else form.requestSubmit(). */
+export const REQUEST_SUBMIT_EXPR =
+  `(()=>{const f=${FORM};if(!f||typeof f.requestSubmit!=='function')return false;const b=${BUTTON};` +
+  `try{if(b&&b.type==='submit'&&b.form===f)f.requestSubmit(b);else f.requestSubmit()}catch(e){return false}return true})()`;
+
+export function submitFallbackMs(env: Record<string, string | undefined> = process.env): number {
+  const raw = env.APINJ_SUBMIT_FALLBACK_MS;
+  if (raw === undefined || raw === "") return SUBMIT_FALLBACK_DEFAULT_MS;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? Math.min(Math.floor(n), 15_000) : SUBMIT_FALLBACK_DEFAULT_MS;
+}
+
+export type SubmitResult = { submitted: boolean; submitVia?: "click" | "requestSubmit" };
+
+const evalValue = async <T>(send: Send, expression: string): Promise<T | undefined> => {
+  const r = await send<{ result: { value?: T } }>("Runtime.evaluate", { expression, returnByValue: true });
+  return r?.result?.value;
+};
+
+/**
+ * The caller has already run `guard()` for the click. The fallback re-asserts it
+ * before requestSubmit, so it can never fire on a document that replaced the one
+ * the human approved; a guard failure there means the page moved, i.e. the click
+ * worked.
+ */
+export async function submitWithFallback(
+  send: Send,
+  guard: Guard,
+  sleep: (ms: number) => Promise<void>,
+  waitMs: number,
+): Promise<SubmitResult> {
+  const href = await evalValue<string | null>(send, SUBMIT_CLICK_EXPR);
+  if (typeof href !== "string") return { submitted: false };
+  if (waitMs <= 0) return { submitted: true, submitVia: "click" };
+
+  const stuck = submitStuckExpr(href);
+  let waited = 0;
+  for (;;) {
+    const step = Math.min(SUBMIT_POLL_MS, waitMs - waited);
+    await sleep(step);
+    waited += step;
+    let still: boolean | undefined;
+    try { still = await evalValue<boolean>(send, stuck); } catch { return { submitted: true, submitVia: "click" }; }
+    if (still !== true) return { submitted: true, submitVia: "click" };
+    if (waited >= waitMs) break;
+  }
+
+  try { await guard(); }
+  catch (e) { if (e instanceof GateAbort) return { submitted: true, submitVia: "click" }; throw e; }
+  const ok = await evalValue<boolean>(send, REQUEST_SUBMIT_EXPR);
+  return ok === true ? { submitted: true, submitVia: "requestSubmit" } : { submitted: true, submitVia: "click" };
+}

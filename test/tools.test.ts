@@ -33,6 +33,10 @@ function mkDeps(over: Partial<Deps> & { origin?: string; page?: Input[]; live?: 
   const send: Send = (async (method: string, params: any) => {
     if (method === "Runtime.evaluate") {
       spy.evaluated.push(params.expression);
+      // login submit (src/submit.ts): the click answers the page URL; the "still stuck?" check
+      // answers false, i.e. the page reacted to the click.
+      if (params.expression.includes("b.click();return h")) return { result: { value: "https://x.com/login" } };
+      if (params.expression.includes("location.href!==")) return { result: { value: false } };
       if (/input\[type=password\]/.test(params.expression)) return { result: { value: true } };
       return { result: {} };
     }
@@ -65,6 +69,7 @@ function mkDeps(over: Partial<Deps> & { origin?: string; page?: Input[]; live?: 
     totpCode: () => "123456",
     keychainHasTotp: () => true,
     keychainTotpSeed: () => SEED,
+    sleep: async () => {},
     ...over,
   };
   return { d, spy };
@@ -289,7 +294,7 @@ test("submit: a navigation after the password fill means NO submit click", async
 
 test("submit: a still tab DOES submit — the guard above is not vacuous", async () => {
   const { d, spy } = mkDeps();
-  expect(await login({ ...ARGS, submit: true }, d)).toEqual({ filled: true, submitted: true });
+  expect(await login({ ...ARGS, submit: true }, d)).toEqual({ filled: true, submitted: true, submitVia: "click" });
   expect(spy.evaluated.some((e) => /input\[type=password\]/.test(e))).toBe(true);
 });
 
@@ -848,7 +853,7 @@ test("fill_totp honours an explicit selector without probing the DOM", async () 
 
 test("login reports submitted from the page's own answer", async () => {
   const { d, spy } = mkDeps();
-  expect(await login({ ...ARGS, submit: true }, d)).toEqual({ filled: true, submitted: true });
+  expect(await login({ ...ARGS, submit: true }, d)).toEqual({ filled: true, submitted: true, submitVia: "click" });
   expect(spy.evaluated.join(" ")).toContain("input[type=password]");
 });
 

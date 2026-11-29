@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `login` with `submit: true` falls back to `form.requestSubmit(button)` when
+  the page ignores the scripted click: same URL, password field still filled
+  after `APINJ_SUBMIT_FALLBACK_MS` (default 3000 ms, `0` disables). It re-runs
+  the navigation guard first, fires at most once, and the result says which
+  ran (`submitVia: "click" | "requestSubmit"`). Seen on an Okta sign-in page.
+- `messages_access_denied` carries a fixed `hint` naming the fix; a host sets
+  `APINJ_FDA_HINT` to name its own launcher and grant script.
+- The server logs `messages db: readable|denied|error` at startup (darwin), so
+  a Full Disk Access grant can be checked from the server's own process.
 - `DriverDeps.describe` (optional): the driver logs what each IdP page kind
   offered (title, headings, button and link captions, never an input value),
   once per kind, so a run shows whether "sign in another way" was there

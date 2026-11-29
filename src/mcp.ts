@@ -4,6 +4,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { MANIFEST, TOOLS } from "./tools.ts";
 import { runWithRequestSignal } from "./request.ts";
+import { messagesAccess } from "./codes/messages.ts";
 // Single source of truth for the version: package.json. A hand-copied constant
 // here (and the former stray `VERSION` file) drifted from it silently, and the
 // version is what an MCP client reports back to the user.
@@ -21,3 +22,8 @@ server.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
 });
 await server.connect(new StdioServerTransport());
 console.error(`[agentic-password-injector] v${VERSION} ready`);
+// One line naming whether THIS process can read the Messages database, so a
+// Full Disk Access grant can be checked in the server's own log (darwin only).
+if (process.platform === "darwin" && process.env.APINJ_MESSAGES_PROBE !== "0") {
+  console.error(`[agentic-password-injector] messages db: ${messagesAccess()}`);
+}

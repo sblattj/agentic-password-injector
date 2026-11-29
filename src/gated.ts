@@ -17,7 +17,7 @@ export interface GateDeps {
   getLoaderId: (send: Send) => Promise<string>;
 }
 
-export type FillResult = { filled: boolean; submitted?: boolean; reason?: string };
+export type FillResult = { filled: boolean; submitted?: boolean; submitVia?: "click" | "requestSubmit"; reason?: string; hint?: string };
 
 export const fail = (reason: string): FillResult => ({ filled: false, reason });
 

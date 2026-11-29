@@ -116,3 +116,24 @@ export function messagesSource(opts: { dbPath?: string } = {}): CodeSource {
     },
   };
 }
+
+/**
+ * Can this process open the Messages database? Reads one row id, never a
+ * message. `mcp.ts` logs the answer at startup, so the bridge's own process
+ * (the one Full Disk Access is charged to) reports whether a grant took effect.
+ */
+export function messagesAccess(dbPath = `${homedir()}/Library/Messages/chat.db`): "readable" | "denied" | "error" {
+  // No existsSync pre-check: without Full Disk Access a stat of this path is
+  // refused too, which would misreport "denied" as "missing".
+  let db: Database | undefined;
+  try {
+    db = new Database(dbPath, { readonly: true });
+    db.query("SELECT ROWID FROM message LIMIT 1").all();
+    return "readable";
+  } catch (e) {
+    const msg = (e instanceof Error ? e.message : "") + " " + ((e as { code?: string })?.code ?? "");
+    return /SQLITE_CANTOPEN|SQLITE_AUTH|SQLITE_PERM|authorization denied|unable to open|not authorized|permission/i.test(msg) ? "denied" : "error";
+  } finally {
+    try { db?.close(); } catch { /* ignore */ }
+  }
+}

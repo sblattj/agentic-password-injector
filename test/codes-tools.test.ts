@@ -8,6 +8,7 @@ import { messagesSource } from "../src/codes/messages.ts";
 import type { CodeMessage, CodeSource } from "../src/codes/types.ts";
 import {
   CODE_LOOKBACK_MAX_MS, MANIFEST, fillEmailCode, fillSmsCode, resolveSince, type CodeDeps, type Deps,
+  FDA_HINT_DEFAULT,
 } from "../src/tools.ts";
 
 const CODE = "731904";
@@ -147,10 +148,27 @@ test("a number with no code keyword is never taken", async () => {
 test("source faults map to fixed reasons", async () => {
   for (const code of ["messages_access_denied", "email_source_unavailable", "email_source_error"]) {
     const m = mk({ srcErr: code });
-    expect(await fillSmsCode(ARGS, m.d, m.c)).toEqual({ filled: false, reason: code });
+    const want = code === "messages_access_denied" ? { filled: false, reason: code, hint: FDA_HINT_DEFAULT } : { filled: false, reason: code };
+    expect(await fillSmsCode(ARGS, m.d, m.c)).toEqual(want);
   }
   const m = mk({ srcErr: "something_else" });
   expect(await fillSmsCode(ARGS, m.d, m.c)).toEqual({ filled: false, reason: "source_error" });
+});
+
+test("messages_access_denied carries APINJ_FDA_HINT when the host sets one, else the default", async () => {
+  const prev = process.env.APINJ_FDA_HINT;
+  try {
+    process.env.APINJ_FDA_HINT = "grant FDA to /x/launcher, then run /x/grant-script";
+    const m = mk({ srcErr: "messages_access_denied" });
+    expect(await fillSmsCode(ARGS, m.d, m.c)).toEqual({ filled: false, reason: "messages_access_denied", hint: "grant FDA to /x/launcher, then run /x/grant-script" });
+    process.env.APINJ_FDA_HINT = "   ";
+    expect(await fillSmsCode(ARGS, m.d, m.c)).toEqual({ filled: false, reason: "messages_access_denied", hint: FDA_HINT_DEFAULT });
+    // other source failures get no hint
+    const e = mk({ srcErr: "email_source_error" });
+    expect(await fillEmailCode(ARGS, e.d, e.c)).toEqual({ filled: false, reason: "email_source_error" });
+  } finally {
+    if (prev === undefined) delete process.env.APINJ_FDA_HINT; else process.env.APINJ_FDA_HINT = prev;
+  }
 });
 
 test("no one-time-code field: no_otp_field, nothing typed, nothing leaked", async () => {
@@ -212,7 +230,7 @@ test("e2e: fixture chat.db, newest code after since wins, older and outgoing row
   noLeak(r);
 
   const denied = await fillSmsCode({ ...ARGS, timeoutMs: 0 }, m.d, { ...c, sms: () => messagesSource({ dbPath: join(dir, "missing", "chat.db") }) });
-  expect(denied).toEqual({ filled: false, reason: "messages_access_denied" });
+  expect(denied).toEqual({ filled: false, reason: "messages_access_denied", hint: FDA_HINT_DEFAULT });
 });
 
 test("issue #1: a slow Allow shortens the code wait so the call stays inside the budget", async () => {

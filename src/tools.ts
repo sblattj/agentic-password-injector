@@ -9,6 +9,7 @@ import { gmailSource } from "./codes/gmail.ts";
 import { messagesSource } from "./codes/messages.ts";
 import type { CodeSource } from "./codes/types.ts";
 import { tabRefReason } from "./endpoints.ts";
+import { submitFallbackMs, submitWithFallback } from "./submit.ts";
 import { GateAbort, fail, gatedOnOrigin, type FillResult, type Guard } from "./gated.ts";
 import { VISIBLE_FN, detectLoginFields, inspectField, typeIntoField, type TypeOptions } from "./inject.ts";
 import { SECRET_FORMATS, isSecretFormat, shape, type SecretFormat } from "./secret.ts";
@@ -49,7 +50,11 @@ export interface Deps {
   totpCode: (seed: string) => string;
   keychainHasTotp: (name: string) => boolean;
   keychainTotpSeed: (name: string) => string | null;
+  /** Waits between submit checks (login's requestSubmit fallback). Defaults to a real timer. */
+  sleep?: (ms: number) => Promise<void>;
 }
+
+const realSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 export const REAL_DEPS: Deps = {
   resolveCredential,
@@ -417,11 +422,6 @@ export async function fillCredential(args: unknown, d: Deps = REAL_DEPS): Promis
 }
 
 // ── login ────────────────────────────────────────────────────────────────────
-const SUBMIT_EXPR =
-  `(()=>{const f=document.querySelector('input[type=password]')?.form;` +
-  `if(!f)return false;const b=f.querySelector('[type=submit],button[type=submit],button');` +
-  `if(!b)return false;b.click();return true})()`;
-
 /** One origin check, ONE consent dialog, then username + password + optional submit. */
 export async function login(args: unknown, d: Deps = REAL_DEPS): Promise<FillResult> {
   const submit = Boolean((args as { submit?: unknown } | null)?.submit);
@@ -452,9 +452,12 @@ export async function login(args: unknown, d: Deps = REAL_DEPS): Promise<FillRes
       // the password and before the click would have this `.click()` fire on an
       // attacker document (no secret at risk, but the human authorised a submit
       // on THEIR bank, not a click on whatever replaced it). Guard, then click.
+      // A click the page ignores (no navigation, field still filled) falls back
+      // to form.requestSubmit(button) after APINJ_SUBMIT_FALLBACK_MS (src/submit.ts).
       await guard();
-      const r = await send<{ result: { value?: boolean } }>("Runtime.evaluate", { expression: SUBMIT_EXPR, returnByValue: true });
-      submitted = r?.result?.value === true;
+      const r = await submitWithFallback(send, guard, d.sleep ?? realSleep, submitFallbackMs());
+      submitted = r.submitted;
+      if (r.submitVia) return { filled: true, submitted, submitVia: r.submitVia };
     }
     return { filled: true, submitted };
   });
@@ -642,6 +645,18 @@ const CODE_POLL_MS = 2_000;
 
 const SOURCE_REASONS = new Set(["messages_access_denied", "email_source_unavailable", "email_source_error", "source_error"]);
 
+/** Default fix-it text for `messages_access_denied`. `APINJ_FDA_HINT` replaces it (a host can name its launcher and grant script). */
+export const FDA_HINT_DEFAULT =
+  "grant Full Disk Access to the program that launches this server (System Settings > Privacy & Security > Full Disk Access), then restart the server";
+
+/** A source failure as a result; access denied carries a fixed, operator-set hint (never page or mailbox text). */
+function sourceFail(code: string | undefined, env: Record<string, string | undefined> = process.env): FillResult {
+  const reason = code && SOURCE_REASONS.has(code) ? code : "source_error";
+  if (reason !== "messages_access_denied") return fail(reason);
+  const hint = env.APINJ_FDA_HINT?.trim() || FDA_HINT_DEFAULT;
+  return { filled: false, reason, hint };
+}
+
 /** `since` as ms epoch: a number (ms) or an ISO string, clamped to the lookback window. */
 export function resolveSince(raw: unknown, now: number): number {
   let t = NaN;
@@ -671,14 +686,14 @@ async function fillCode(kind: "sms" | "email", args: unknown, d: Deps, c: CodeDe
 
     let src: CodeSource;
     try { src = kind === "sms" ? c.sms() : c.email(); }
-    catch (e) { const code = (e as CdpError)?.code; return fail(SOURCE_REASONS.has(code) ? code : "source_error"); }
+    catch (e) { return sourceFail((e as CdpError)?.code); }
 
     let code: string | null = null;
     const deadline = Math.min(c.now() + wait, callDeadline);
     for (;;) {
       let msgs;
       try { msgs = await src.fetchSince(since); }
-      catch (e) { const r = (e as CdpError)?.code; return fail(SOURCE_REASONS.has(r) ? r : "source_error"); }
+      catch (e) { return sourceFail((e as CdpError)?.code); }
       // Newest first: the first message carrying a code for this host wins.
       for (const m of msgs) {
         if (m.at < since) continue;
@@ -816,12 +831,12 @@ register(
 
 register(
   "login",
-  "Fill username and password into the tab's login form behind a single origin match and one consent prompt, optionally submitting. Returns only {filled, submitted, reason?}.",
+  "Fill username and password into the tab's login form behind a single origin match and one consent prompt, optionally submitting. Returns only {filled, submitted, submitVia?, reason?}.",
   {
     type: "object",
     properties: {
       ...TAB,
-      submit: { type: "boolean", description: "Click the form's submit button after filling" },
+      submit: { type: "boolean", description: "Click the form's submit button after filling. If the page ignores the click (same URL, password still filled after ~3 s), falls back once to form.requestSubmit(button); submitVia says which one ran" },
       events: EVENTS_PROP,
     },
     required: ["tabId", "domain"],
