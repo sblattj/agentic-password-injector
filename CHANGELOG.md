@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-11-29
+
 ### Added
 
 - `login` with `submit: true` falls back to `form.requestSubmit(button)` when
@@ -22,6 +24,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   offered (title, headings, button and link captions, never an input value),
   once per kind, so a run shows whether "sign in another way" was there
   before the password or a push.
+- With a stored seed, the driver asks for "sign in another way" once on the
+  password page, where the IdP offers it, and picks the verification code
+  before a default push can fire (#5).
+- `describePage` lists visible link captions too, so an unknown page logs its
+  real link labels (#5).
 
 ### Fixed
 
@@ -33,14 +40,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   out it stops with its own reason, `passkey_nudge_no_skip` (#5).
 - Every push page is reported through `onPush`, also when a stored TOTP seed
   walks away from it at once, so callers log a sent push truthfully (#5).
-
-### Added
-
-- With a stored seed, the driver asks for "sign in another way" once on the
-  password page, where the IdP offers it, and picks the verification code
-  before a default push can fire (#5).
-- `describePage` lists visible link captions too, so an unknown page logs its
-  real link labels (#5).
 
 ## [0.8.0] - 2026-11-28
 
