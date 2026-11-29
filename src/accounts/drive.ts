@@ -36,6 +36,11 @@ export interface DriverDeps {
   pick?: (user: string) => Promise<"tile" | "other" | false>;
   /** Load the device-approval URL again (the IdP redirect can land on the portal home instead). */
   reopenDevice?: () => Promise<void>;
+  /**
+   * Optional: what the page shows (title, headings, button and link captions, never an input's value).
+   * When given, the driver logs it once per IdP page kind, so a run shows which ways out each page offered.
+   */
+  describe?: () => Promise<string>;
   /** Called once per push-approval prompt (and again if the number changes). */
   onPush?: (number?: string) => void;
   sleep: (ms: number) => Promise<void>;
@@ -224,6 +229,10 @@ export async function drive(d: DriverDeps, o: DriveOptions): Promise<DriveResult
     // A push approval is waited out to the overall timeout: a person approves it on their phone.
     if (n > 12 && s.kind !== "push") return { ok: false, reason: `stuck_on_${s.kind}`, origin: s.origin };
     const onFamily = onSignin || (o.signinAltOrigins ?? []).includes(s.origin);
+    if (d.describe && (onFamily || nudgeOrigins.includes(s.origin)) && !errSeen.has(`page:${s.origin}|${s.kind}`)) {
+      errSeen.add(`page:${s.origin}|${s.kind}`);
+      d.log?.(`page ${s.kind} on ${s.origin}: ${await d.describe().catch(() => "(unreadable)")}`);
+    }
     const want = o.expectUser?.toLowerCase();
     if (onFamily && want && s.identity && s.identity !== want) {
       // The IdP picked a remembered session for someone else (a shared browser). Typing

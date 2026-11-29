@@ -465,3 +465,14 @@ test("stateExpr: the nudge is classified by origin and path, and by its heading"
   expect(e).toContain("sign in faster with your face, fingerprint,? or pin");
   expect(e).toContain("kind='nudge'");
 });
+
+test("drive: with describe, each IdP page kind is logged once with its ways out", async () => {
+  const { d, logs } = labeledPage([
+    { s: { origin: SIGNIN, kind: "password" }, labels: ["sign in"], on: { "sign in": 1 } },
+    { s: { origin: APPROVE, kind: "approved" }, labels: [] },
+  ]);
+  let n = 0; d.describe = async () => { n++; return '{"links":["Forgot my password"]}'; };
+  await drive(d, { signinOrigin: SIGNIN, approveOrigins: [APPROVE], timeoutMs: 60_000, hasTotp: true });
+  expect(n).toBe(1);
+  expect(logs).toContain(`page password on ${SIGNIN}: {"links":["Forgot my password"]}`);
+});

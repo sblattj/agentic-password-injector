@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `DriverDeps.describe` (optional): the driver logs what each IdP page kind
+  offered (title, headings, button and link captions, never an input value),
+  once per kind, so a run shows whether "sign in another way" was there
+  before the password or a push.
+
 ### Fixed
 
 - The device-code driver skips Microsoft's passkey registration nudge
