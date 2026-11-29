@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The device-code driver skips Microsoft's passkey registration nudge
+  (`mysignins.microsoft.com/register`, "Sign in faster with your face,
+  fingerprint, or PIN") instead of stopping `stuck_on_button`: exact skip
+  labels first, then "Other options" once, then the device page once. It
+  never presses "Next" there, so it never registers a passkey. With no way
+  out it stops with its own reason, `passkey_nudge_no_skip` (#5).
+- Every push page is reported through `onPush`, also when a stored TOTP seed
+  walks away from it at once, so callers log a sent push truthfully (#5).
+
+### Added
+
+- With a stored seed, the driver asks for "sign in another way" once on the
+  password page, where the IdP offers it, and picks the verification code
+  before a default push can fire (#5).
+- `describePage` lists visible link captions too, so an unknown page logs its
+  real link labels (#5).
+
 ## [0.8.0] - 2026-11-28
 
 ### Added

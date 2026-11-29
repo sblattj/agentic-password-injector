@@ -4,7 +4,7 @@ import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
 import { ConfigError, linkKeychains, load, pick, save, toggleTarget, validate, type Registry } from "../src/accounts/config.ts";
 import { loginArgs, parseDeviceFlow, parseUsage, parseWhoami } from "../src/accounts/kiro.ts";
-import { PUSH_WAIT_MS, drive, pickExpr, stateExpr, type DriverDeps, type PageState } from "../src/accounts/drive.ts";
+import { NUDGE_ORIGINS, PUSH_WAIT_MS, drive, pickExpr, stateExpr, type DriverDeps, type PageState } from "../src/accounts/drive.ts";
 import { homeConflict, loginAccount, pushWaitMs, reportNumber } from "../src/accounts/login.ts";
 import { bestOf } from "../src/accounts/cli.ts";
 
@@ -253,7 +253,7 @@ test("drive: an authenticator push is waited out (not stuck) and its number repo
   const r = await drive(d, { signinOrigin: SIGNIN, approveOrigins: [APPROVE], timeoutMs: 600_000, hasTotp: false });
   expect(r).toEqual({ ok: true });
   expect(pushes).toEqual(["99"]);
-  expect(logs.filter((l) => l.includes("authenticator"))).toEqual(["waiting for approval in the account's authenticator app: enter 99"]);
+  expect(logs.filter((l) => l.includes("authenticator"))).toEqual(["push sent to the account's authenticator app: enter 99", "waiting for approval in the account's authenticator app"]);
 });
 
 function seedPushPage(approveAfterReads = Infinity) {
@@ -362,4 +362,106 @@ test("drive: parked on the approval origin's home page, the device URL is reopen
   const r = await drive(d, { signinOrigin: SIGNIN, approveOrigins: [APPROVE], timeoutMs: 1, hasTotp: false });
   expect(r).toEqual({ ok: true });
   expect(reopened).toBe(1);
+});
+
+// ── the passkey registration nudge (issue #5) ───────────────────────────────
+
+const NUDGE = NUDGE_ORIGINS[0]!;
+
+/** A page with a fixed label set: click() is true only for a label on the current page. */
+function labeledPage(pages: { s: PageState; labels: string[]; on?: Record<string, number> }[]) {
+  let i = 0, t = 0, done = false;
+  const clicks: string[] = [], logs: string[] = [];
+  const d: DriverDeps = {
+    state: async () => pages[i]!.s,
+    fill: async () => ({ filled: true }),
+    totp: async () => ({ filled: true }),
+    click: async (x) => {
+      const p = pages[i]!;
+      if (!p.labels.includes(x)) return false;
+      clicks.push(x);
+      if (p.on && x in p.on) { i = p.on[x]!; if (pages[i]!.s.kind === "approved") done = true; }
+      return true;
+    },
+    reopenDevice: async () => { clicks.push("(reopen)"); },
+    sleep: async (ms) => { t += ms; }, now: () => t, finished: () => done, log: (l) => logs.push(l),
+  };
+  return { d, clicks, logs };
+}
+
+test("drive: the passkey nudge is skipped by its skip link, never Next", async () => {
+  const { d, clicks } = labeledPage([
+    { s: { origin: NUDGE, kind: "nudge" }, labels: ["next", "other options", "skip for now"], on: { "skip for now": 1 } },
+    { s: { origin: APPROVE, kind: "approved" }, labels: [] },
+  ]);
+  const r = await drive(d, { signinOrigin: SIGNIN, approveOrigins: [APPROVE], timeoutMs: 60_000, hasTotp: true });
+  expect(r).toEqual({ ok: true });
+  expect(clicks).toEqual(["skip for now"]);
+});
+
+test("drive: the nudge opens Other options once, then takes the skip it shows", async () => {
+  const { d, clicks } = labeledPage([
+    { s: { origin: NUDGE, kind: "nudge" }, labels: ["next", "other options"], on: { "other options": 1 } },
+    { s: { origin: NUDGE, kind: "nudge" }, labels: ["next", "skip setup"], on: { "skip setup": 2 } },
+    { s: { origin: APPROVE, kind: "approved" }, labels: [] },
+  ]);
+  const r = await drive(d, { signinOrigin: SIGNIN, approveOrigins: [APPROVE], timeoutMs: 60_000, hasTotp: true });
+  expect(r).toEqual({ ok: true });
+  expect(clicks).toEqual(["other options", "skip setup"]);
+});
+
+test("drive: a nudge with no skip reopens the device page once, then stops with its own reason", async () => {
+  const { d, clicks, logs } = labeledPage([
+    { s: { origin: NUDGE, kind: "nudge" }, labels: ["next", "other options"] },
+  ]);
+  const r = await drive(d, { signinOrigin: SIGNIN, approveOrigins: [APPROVE], timeoutMs: 60_000, hasTotp: true });
+  expect(r).toEqual({ ok: false, reason: "passkey_nudge_no_skip", origin: NUDGE });
+  expect(clicks).toEqual(["other options", "(reopen)"]);
+  expect(clicks).not.toContain("next");
+  expect(logs.some((l) => l.includes("never registering"))).toBe(true);
+});
+
+test("drive: a push page walked straight to the code is still reported (pushSent)", async () => {
+  const pushes: (string | undefined)[] = [];
+  const { d } = labeledPage([
+    { s: { origin: SIGNIN, kind: "push", number: "42" }, labels: ["use a verification code"], on: { "use a verification code": 1 } },
+    { s: { origin: SIGNIN, kind: "otp" }, labels: ["verify"], on: { verify: 2 } },
+    { s: { origin: APPROVE, kind: "approved" }, labels: [] },
+  ]);
+  d.onPush = (n) => pushes.push(n);
+  const r = await drive(d, { signinOrigin: SIGNIN, approveOrigins: [APPROVE], timeoutMs: 60_000, hasTotp: true, pushWaitMs: 0 });
+  expect(pushes).toEqual(["42"]);
+  expect(r).toEqual({ ok: true });
+});
+
+test("drive: before the password, another way is asked once and a code picked (no push page)", async () => {
+  const pushes: string[] = [];
+  const { d, clicks } = labeledPage([
+    { s: { origin: SIGNIN, kind: "password" }, labels: ["sign in another way", "sign in"], on: { "sign in another way": 1 } },
+    { s: { origin: SIGNIN, kind: "unknown" }, labels: ["use a verification code", "use your password"], on: { "use a verification code": 2 } },
+    { s: { origin: SIGNIN, kind: "otp" }, labels: ["verify"], on: { verify: 3 } },
+    { s: { origin: APPROVE, kind: "approved" }, labels: [] },
+  ]);
+  d.onPush = () => pushes.push("x");
+  await drive(d, { signinOrigin: SIGNIN, approveOrigins: [APPROVE], timeoutMs: 60_000, hasTotp: true });
+  expect(clicks.slice(0, 2)).toEqual(["sign in another way", "use a verification code"]);
+  expect(pushes).toEqual([]);
+});
+
+test("drive: without another way on the password page, the password is typed as before", async () => {
+  const { d, clicks } = labeledPage([
+    { s: { origin: SIGNIN, kind: "password" }, labels: ["sign in"], on: { "sign in": 1 } },
+    { s: { origin: APPROVE, kind: "approved" }, labels: [] },
+  ]);
+  let filled = 0; const f = d.fill; d.fill = async (x) => { filled++; return f(x); };
+  await drive(d, { signinOrigin: SIGNIN, approveOrigins: [APPROVE], timeoutMs: 60_000, hasTotp: true });
+  expect(filled).toBe(1);
+  expect(clicks).toEqual(["sign in"]);
+});
+
+test("stateExpr: the nudge is classified by origin and path, and by its heading", () => {
+  const e = stateExpr(["next"]);
+  expect(e).toContain("mysignins.microsoft.com");
+  expect(e).toContain("sign in faster with your face, fingerprint,? or pin");
+  expect(e).toContain("kind='nudge'");
 });

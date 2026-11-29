@@ -21,7 +21,8 @@ const ALL_FN =
 /** `passkey`: the IdP offers a passkey / security key (never used here). */
 /** `push`: the IdP waits for an authenticator-app approval; `number` is the one to match, if shown. */
 /** `picker`: the IdP lists several remembered accounts ("Pick an account"); one must be chosen explicitly. */
-export type PageKind = "username" | "password" | "otp" | "push" | "passkey" | "picker" | "approved" | "button" | "unknown";
+/** `nudge`: after sign-in, the IdP asks to register a passkey ("Sign in faster with your face, fingerprint, or PIN"). Skipped, never registered. */
+export type PageKind = "username" | "password" | "otp" | "push" | "passkey" | "picker" | "nudge" | "approved" | "button" | "unknown";
 
 /** `identity`: the account the IdP page says it is signing in (its header), lower-cased; never an input value. */
 export interface PageState { origin: string; kind: PageKind; button?: string; number?: string; identity?: string }
@@ -60,6 +61,11 @@ export interface DriveOptions {
    */
   pushWaitMs?: number;
   /**
+   * Origins of post-sign-in interstitials (passkey registration nudges). Only the
+   * NUDGE_SKIP_LINKS and NUDGE_MORE labels are ever clicked there. Default NUDGE_ORIGINS.
+   */
+  nudgeOrigins?: string[];
+  /**
    * The account this run must sign in as (the credential's username). With it, an
    * account picker is answered with exactly that tile, and an IdP page that shows a
    * different identity stops the run instead of signing the wrong account in.
@@ -82,6 +88,15 @@ const MAX_WALK = 6;
 /** Default wait on a push page before falling back to a stored TOTP seed. */
 export const PUSH_WAIT_MS = 90_000;
 
+/** Where Microsoft shows its post-sign-in passkey registration nudge. */
+export const NUDGE_ORIGINS = ["https://mysignins.microsoft.com"];
+/** Exact labels that leave a registration nudge without registering anything (best first). Never "next". */
+export const NUDGE_SKIP_LINKS = ["skip for now", "skip setup", "skip", "not now", "ask later", "ask me later", "maybe later", "i'll do it later", "remind me later"];
+/** Opens the nudge's alternatives, where the skip link usually is. Clicked at most once per nudge. */
+export const NUDGE_MORE = "other options";
+/** Before the password, with a stored seed: ask for another method once so a code can be picked before a push fires. */
+export const PRE_PASSWORD_OTHER_WAY = ["sign in another way", "other ways to sign in"];
+
 export const SIGNIN_BUTTONS = ["next", "sign in", "yes", "verify", "continue"];
 export const APPROVE_BUTTONS = ["confirm and continue", "allow access", "allow", "continue"];
 
@@ -95,9 +110,11 @@ export function stateExpr(buttons: string[]): string {
     `const has=(f)=>ins.some(f);` +
     `const body=(document.body&&document.body.innerText||'').slice(0,4000).toLowerCase();` +
     `let kind='unknown';` +
+    `const nudge=${JSON.stringify(NUDGE_ORIGINS)}.includes(location.origin)&&/^\\/register/i.test(location.pathname)||/sign in faster with your face, fingerprint,? or pin/.test(body);` +
+    `if(nudge)kind='nudge';else{` +
     `if(has(i=>i.type==='password'))kind='password';` +
     `else if(has(i=>i.autocomplete==='one-time-code'||/^(otc|otp|totp|code)$/i.test(i.name||'')))kind='otp';` +
-    `else if(has(i=>i.type==='email'||/^(loginfmt|username|email|login)$/i.test(i.name||'')))kind='username';` +
+    `else if(has(i=>i.type==='email'||/^(loginfmt|username|email|login)$/i.test(i.name||'')))kind='username';}` +
     `if(kind==='unknown'&&/pick an account/.test(body)&&pierce('[data-test-id]').some(e=>vis(e)&&/@/.test(e.getAttribute('data-test-id'))))kind='picker';` +
     `if(kind==='unknown'&&/request approved|you can close this|access (?:allowed|granted)/.test(body))kind='approved';` +
     `if(kind==='unknown'&&/face, fingerprint, pin or security key|use your passkey|security key/.test(body))kind='passkey';` +
@@ -159,6 +176,8 @@ export async function drive(d: DriverDeps, o: DriveOptions): Promise<DriveResult
   let stateErrors = 0;
   let walking = false, codeChosen = false, walkClicks = 0, reopened = 0;
   let pushSince: number | undefined, pushFellBack = false;
+  let nudgeSeen = false, nudgeMore = false, nudgeReopened = false, nudgeTries = 0, prePasswordAsked = false;
+  const nudgeOrigins = o.nudgeOrigins ?? NUDGE_ORIGINS;
   const pushWait = o.pushWaitMs ?? PUSH_WAIT_MS;
   const errSeen = new Set<string>();
   while (d.now() < deadline) {
@@ -181,6 +200,27 @@ export async function drive(d: DriverDeps, o: DriveOptions): Promise<DriveResult
     const key = `${s.origin}|${s.kind}|${s.button ?? ""}`;
     const n = (seen.get(key) ?? 0) + 1;
     seen.set(key, n);
+    if (s.kind === "nudge" && (nudgeOrigins.includes(s.origin) || s.origin === o.signinOrigin || (o.signinAltOrigins ?? []).includes(s.origin))) {
+      // Signed in already; the IdP asks to register a passkey. Leave without registering:
+      // exact skip labels, then "other options" once, then the device page once. Never "next".
+      if (!nudgeSeen) { nudgeSeen = true; d.log?.(`passkey registration nudge on ${s.origin}: skipping it, never registering`); }
+      if (++nudgeTries > 12) return { ok: false, reason: "passkey_nudge_no_skip", origin: s.origin };
+      let skipped = "";
+      for (const t of NUDGE_SKIP_LINKS) if (await d.click(t)) { skipped = t; break; }
+      if (skipped) { d.log?.(`chose: ${skipped}`); await d.sleep(1500); continue; }
+      if (!nudgeMore) {
+        nudgeMore = true;
+        if (await d.click(NUDGE_MORE)) { d.log?.(`chose: ${NUDGE_MORE}`); await d.sleep(1500); continue; }
+      }
+      if (!nudgeReopened && d.reopenDevice) {
+        nudgeReopened = true;
+        d.log?.("no skip on the nudge: back to the device approval page");
+        await d.reopenDevice();
+        await d.sleep(2000);
+        continue;
+      }
+      return { ok: false, reason: "passkey_nudge_no_skip", origin: s.origin };
+    }
     // A push approval is waited out to the overall timeout: a person approves it on their phone.
     if (n > 12 && s.kind !== "push") return { ok: false, reason: `stuck_on_${s.kind}`, origin: s.origin };
     const onFamily = onSignin || (o.signinAltOrigins ?? []).includes(s.origin);
@@ -199,6 +239,15 @@ export async function drive(d: DriverDeps, o: DriveOptions): Promise<DriveResult
       continue;
     }
     if (s.kind === "push" && onFamily && pushSince === undefined) pushSince = d.now();
+    if (s.kind === "push" && onFamily) {
+      // The IdP sent the push when this page loaded: report it whether it is waited on or walked away from.
+      const said = `push:${s.number ?? ""}`;
+      if (!errSeen.has(said)) {
+        errSeen.add(said);
+        d.log?.(`push sent to the account's authenticator app${s.number ? `: enter ${s.number}` : ""}`);
+        d.onPush?.(s.number);
+      }
+    }
     // A push is answered on the phone first; only after pushWait does a stored seed take over.
     const pushTimedOut = s.kind === "push" && pushSince !== undefined && d.now() - pushSince >= pushWait;
     if (pushTimedOut && o.hasTotp && !pushFellBack) { pushFellBack = true; d.log?.(`no approval after ${Math.round(pushWait / 1000)}s: using the verification code instead`); }
@@ -222,12 +271,7 @@ export async function drive(d: DriverDeps, o: DriveOptions): Promise<DriveResult
       continue;
     }
     if (s.kind === "push" && onFamily) {
-      const said = `push:${s.number ?? ""}`;
-      if (!errSeen.has(said)) {
-        errSeen.add(said);
-        d.log?.(`waiting for approval in the account's authenticator app${s.number ? `: enter ${s.number}` : ""}`);
-        d.onPush?.(s.number);
-      }
+      if (!errSeen.has("push:waiting")) { errSeen.add("push:waiting"); d.log?.("waiting for approval in the account's authenticator app"); }
       await d.sleep(1500);
       continue;
     }
@@ -258,8 +302,28 @@ export async function drive(d: DriverDeps, o: DriveOptions): Promise<DriveResult
       await d.sleep(1500);
       continue;
     }
+    if (onSignin && s.kind === "password" && o.hasTotp && !prePasswordAsked && passwordTyped === 0) {
+      // Belt and braces: where the IdP offers another method before the password, ask for it
+      // once, so a code is chosen before a default push can fire on password submit.
+      prePasswordAsked = true;
+      let asked = "";
+      for (const t of PRE_PASSWORD_OTHER_WAY) if (await d.click(t)) { asked = t; break; }
+      if (asked) {
+        d.log?.(`chose before the password: ${asked}`);
+        await d.sleep(1500);
+        const next = await d.state().catch(() => null);
+        if (next && next.kind !== "password" && await d.click("use a verification code")) { codeChosen = true; d.log?.("chose: use a verification code"); }
+        else if (next && next.kind !== "password" && await d.click("use your password")) d.log?.("no code offered before the password: chose: use your password");
+        await d.sleep(1500);
+        continue;
+      }
+    }
     if (onSignin && s.kind === "password") {
-      if (passwordTyped >= 1) return { ok: false, reason: "password_refused", origin: s.origin };
+      if (passwordTyped >= 1) {
+        // A second password page right after a skipped nudge is the nudge's doing, not a refusal.
+        if (nudgeSeen) return { ok: false, reason: "passkey_nudge_no_skip", origin: s.origin };
+        return { ok: false, reason: "password_refused", origin: s.origin };
+      }
       const r = await d.fill("password");
       if (!r.filled) return { ok: false, reason: `password_${r.reason ?? "not_filled"}`, origin: s.origin };
       passwordTyped++;
@@ -300,14 +364,15 @@ async function pressFirst(d: DriverDeps, texts: string[]): Promise<void> {
 }
 
 /**
- * What an unrecognized page shows, for the log: title, headings and button
- * captions only. Never an input's value.
+ * What an unrecognized page shows, for the log: title, headings, button and
+ * visible link captions only. Never an input's value.
  */
 export const DESCRIBE_EXPR = `(()=>{const all=${ALL_FN};const t=(e)=>(e.innerText||'').trim().replace(/\\s+/g,' ').slice(0,80);` +
   `return JSON.stringify({title:document.title,path:location.pathname.slice(0,40),` +
   `heads:all('h1,h2,[role=heading],#loginHeader,.text-title,[data-testid=title]').map(t).filter(Boolean).slice(0,4),` +
   `text:all('#idDiv_SAOTCAS_Description,#idRichContext_DisplaySign,.text-body,[role=alert]').map(t).filter(Boolean).slice(0,3),` +
-  `buttons:all('button,input[type=submit],input[type=button],[role=button]').map(b=>(b.innerText||(b.type!=='text'&&b.type!=='password'?b.value:'')||'').trim().slice(0,40)).filter(Boolean).slice(0,10)})})()`;
+  `buttons:all('button,input[type=submit],input[type=button],[role=button]').map(b=>(b.innerText||(b.type!=='text'&&b.type!=='password'?b.value:'')||'').trim().slice(0,40)).filter(Boolean).slice(0,10),` +
+  `links:all('a,[role=link]').filter(e=>e.offsetWidth||e.offsetHeight).map(t).filter(Boolean).slice(0,12)})})()`;
 
 export async function describePage(send: Send): Promise<string> {
   const r = await send<{ result: { value?: string } }>("Runtime.evaluate", { expression: DESCRIBE_EXPR, returnByValue: true });
