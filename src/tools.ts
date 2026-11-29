@@ -19,7 +19,8 @@ import {
   isStorablePassword, isStorableUsername, keychainExisting, keychainHasTotp, keychainSecret, keychainStore,
   keychainTotpSeed, type NewCredential, type SecretEntry,
 } from "./vault/keychain.ts";
-import type { Cred } from "./vault/arc.ts";
+import { hostMatches, type Cred } from "./vault/arc.ts";
+import { keychainEntriesForDomain, type KeychainEntryMeta } from "./vault/keychain.ts";
 
 export interface ToolSchema { name: string; description: string; inputSchema: Record<string, unknown>; }
 export const MANIFEST: ToolSchema[] = [];
@@ -50,6 +51,11 @@ export interface Deps {
   totpCode: (seed: string) => string;
   keychainHasTotp: (name: string) => boolean;
   keychainTotpSeed: (name: string) => string | null;
+  /**
+   * Keychain `apinj:<name>` entries bound to `domain` (attributes only). Optional:
+   * without it a listing falls back to the single resolve below.
+   */
+  keychainEntries?: (domain: string) => KeychainEntryMeta[];
   /** Waits between submit checks (login's requestSubmit fallback). Defaults to a real timer. */
   sleep?: (ms: number) => Promise<void>;
 }
@@ -73,6 +79,7 @@ export const REAL_DEPS: Deps = {
   totpCode: (seed) => totpCode(seed),
   keychainHasTotp,
   keychainTotpSeed,
+  keychainEntries: (domain) => keychainEntriesForDomain(domain, hostMatches),
 };
 
 // ── Shapes ───────────────────────────────────────────────────────────────────
@@ -210,7 +217,8 @@ async function gated(
 }
 
 // ── list_credentials ─────────────────────────────────────────────────────────
-export interface CredentialMeta { origin: string; username: string; backend: string; has_totp: boolean }
+/** `name` is set for a keychain entry: it is the `name` to pass to login / fill_credential / fill_totp. */
+export interface CredentialMeta { origin: string; username: string; backend: string; has_totp: boolean; name?: string }
 
 /** Metadata only — no password, no seed, no getSecret call. */
 export async function listCredentials(args: unknown, d: Deps = REAL_DEPS): Promise<{ credentials: CredentialMeta[]; reason?: string }> {
@@ -225,10 +233,26 @@ export async function listCredentials(args: unknown, d: Deps = REAL_DEPS): Promi
   // the validation has to happen here rather than downstream.
   if (!domain) return { credentials: [], reason: "domain_required" };
   if (!isValidDomain(domain)) return { credentials: [], reason: "bad_domain" };
+  // Keychain entries saved under their own name (`apinj:github-work`) are bound
+  // to an origin but are not found by a lookup keyed on the domain, so they are
+  // enumerated by bound origin first. A `name` narrows the listing to that entry.
+  let entries: CredentialMeta[] = [];
+  if (d.keychainEntries) {
+    try {
+      entries = d.keychainEntries(domain)
+        .filter((e) => !name || e.name === name)
+        .map((e) => ({ origin: e.origin, username: e.username, backend: "keychain", has_totp: d.keychainHasTotp(e.name), name: e.name }));
+    } catch (e) { return { credentials: [], reason: vaultFailReason(e) }; }
+  }
   let r: Resolved;
   try { r = await d.resolveCredential(domain, { name }); }
-  catch (e) { return { credentials: [], reason: vaultFailReason(e) }; }
-  if ("found" in r) return { credentials: [] };
+  catch (e) {
+    if (entries.length) return { credentials: entries };
+    return { credentials: [], reason: vaultFailReason(e) };
+  }
+  if ("found" in r) return { credentials: entries };
+  // The resolve's keychain hit is one of the enumerated entries: do not list it twice.
+  if (r.backend === "keychain" && entries.some((e) => e.name === (name ?? domain))) return { credentials: entries };
   // The TOTP probe is a SECOND vault call, and since it learned to distinguish a
   // fault from a miss it can THROW (`vault_locked`) — outside the resolve above's
   // catch. An uncaught throw here escapes the tool as a raw MCP error instead of
@@ -245,7 +269,7 @@ export async function listCredentials(args: unknown, d: Deps = REAL_DEPS): Promi
       username: r.cred.username,
       backend: r.backend,
       has_totp,
-    }],
+    }, ...entries],
   };
 }
 

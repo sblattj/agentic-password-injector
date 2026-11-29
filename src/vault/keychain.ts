@@ -315,3 +315,42 @@ export function keychainTotpSeed(name: string, io: KeychainIo = {}): string | nu
   const w = securityRun(["find-generic-password", "-s", totpSvc(name), "-w"], io.run);
   return w === null ? null : (w.trim() || null);
 }
+
+/** One `apinj:<name>` entry, as `list_credentials` reports it. Attributes only. */
+export interface KeychainEntryMeta { name: string; origin: string; username: string }
+
+/**
+ * Every `apinj:<name>` entry whose BOUND origin's host is `domain` or a subdomain
+ * of it, found by walking `security dump-keychain` WITHOUT `-d`: that lists
+ * attributes only (service, account, comment), decrypts nothing and raises no
+ * prompt. A lookup by `apinj:<domain>` alone misses every entry saved under its
+ * own name (`apinj:github-work` bound to https://github.com), so a listing for
+ * github.com showed nothing for a credential `login {name}` would have used.
+ *
+ * TOTP seeds (`apinj-totp:`) are not credentials and are never listed here; an
+ * entry with no origin binding cannot match a domain and is skipped. The dump's
+ * text stays in this function: it is parsed, never logged or returned.
+ */
+export function keychainEntriesForDomain(
+  domain: string,
+  matches: (host: string, domain: string) => boolean,
+  io: KeychainIo = {},
+): KeychainEntryMeta[] {
+  const dump = securityRun(["dump-keychain"], io.run);
+  if (dump === null) return [];
+  const out: KeychainEntryMeta[] = [];
+  const seen = new Set<string>();
+  for (const block of dump.split(/^keychain: /m)) {
+    const svce = block.match(/"svce"<blob>="apinj:([^"]+)"/);
+    if (!svce || !/^class: "genp"/m.test(block)) continue;
+    const name = svce[1];
+    const { origin } = parseComment(block);
+    if (!origin || seen.has(name)) continue;
+    let host: string;
+    try { host = new URL(origin).hostname; } catch { continue; }
+    if (!matches(host, domain)) continue;
+    seen.add(name);
+    out.push({ name, origin, username: parseAcct(block) ?? "" });
+  }
+  return out.sort((a, b) => a.name.localeCompare(b.name));
+}
