@@ -86,8 +86,10 @@ export function isItemNotFound(e: unknown): boolean {
 export type SecurityRunner = (args: string[]) => string;
 export interface KeychainIo { run?: SecurityRunner }
 
+// 64 MB: `dump-keychain` lists every item's attributes, and the 1 MB default
+// would turn a large keychain into a spurious vault fault for every listing.
 const realRun: SecurityRunner = (args) =>
-  execFileSync("security", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  execFileSync("security", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
 
 function securityRun(args: string[], run: SecurityRunner = realRun): string | null {
   try {

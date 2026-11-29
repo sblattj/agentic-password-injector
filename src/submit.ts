@@ -42,9 +42,14 @@ export function submitStuckExpr(href: string): string {
     `const p=${PW};return !!(p&&p.form&&p.isConnected&&p.value)})()`;
 }
 
-/** Page-world: stamps the field `sel` resolves to (light DOM or open shadow roots) as this run's password field. */
+/**
+ * Page-world: stamps the field `sel` resolves to (light DOM; the selector comes
+ * from detectLoginFields) as this run's password field. Any stamp left by an
+ * earlier run is cleared first, so `PW` can never pick a stale form.
+ */
 export function markPasswordExpr(sel: string): string {
-  return `(()=>{const e=document.querySelector(${JSON.stringify(sel)});if(!e)return false;e.setAttribute('${PW_ATTR}','1');return true})()`;
+  return `(()=>{for(const o of document.querySelectorAll('[${PW_ATTR}]'))o.removeAttribute('${PW_ATTR}');` +
+    `const e=document.querySelector(${JSON.stringify(sel)});if(!e)return false;e.setAttribute('${PW_ATTR}','1');return true})()`;
 }
 
 /**
