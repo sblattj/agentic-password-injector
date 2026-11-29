@@ -162,7 +162,69 @@ export async function readState(send: Send, buttons: string[]): Promise<PageStat
   return r?.result?.value ?? null;
 }
 
-export async function clickButton(send: Send, text: string): Promise<boolean> {
+/** Where the button `text` is, and whether it is enabled. Never clicks. */
+export interface ButtonSpot { x: number; y: number; disabled: boolean; hit: boolean }
+
+/**
+ * Page-world: finds the first visible control whose text is exactly `text`,
+ * scrolls it into view, and reports its centre, whether it is disabled, and
+ * whether a click at that centre would land on it (no overlay in the way).
+ */
+export function locateExpr(text: string): string {
+  return `(()=>{const vis=${VISIBLE_FN};const pierce=${ALL_FN};` +
+    `for(const b of pierce('button,input[type=submit],[role=button],[role=link],a,[data-value]')){if(!vis(b))continue;` +
+    `if((b.innerText||b.value||'').trim().toLowerCase().replace(/[\u2018\u2019]/g,"'")!==${JSON.stringify(text)})continue;` +
+    `b.scrollIntoView({block:'center',inline:'center'});const r=b.getBoundingClientRect();const x=r.left+r.width/2,y=r.top+r.height/2;` +
+    `let h=document.elementFromPoint(x,y);while(h&&h.shadowRoot){const i=h.shadowRoot.elementFromPoint(x,y);if(!i||i===h)break;h=i}` +
+    `const disabled=!!(b.disabled||b.getAttribute('aria-disabled')==='true');` +
+    `return {x,y,disabled,hit:!!h&&(h===b||b.contains(h))}}return null})()`;
+}
+
+/** How long a disabled button may take to enable once the tab has focus and a pointer. */
+export const ENABLE_WAIT_MS = 5000;
+
+/**
+ * Clicks the control `text` the way a person does. Some pages keep a button
+ * disabled until the tab has focus and the pointer has moved over it (a
+ * device-authorization page does this to stop scripted approvals), and a
+ * JavaScript `.click()` on a disabled button does nothing while reporting
+ * success. So: emulate focus, move the pointer onto the button, wait for it to
+ * enable, then send a real (trusted) press and release at its centre. Returns
+ * false when there is no such button or it never enables; never claims a click
+ * that did not happen. An overlay over the centre falls back to `.click()` on
+ * the element itself, which is still only sent once the button is enabled.
+ */
+export async function clickButton(
+  send: Send,
+  text: string,
+  opts: { sleep?: (ms: number) => Promise<void>; enableWaitMs?: number } = {},
+): Promise<boolean> {
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const waitMs = opts.enableWaitMs ?? ENABLE_WAIT_MS;
+  const locate = async () =>
+    (await send<{ result: { value?: ButtonSpot | null } }>("Runtime.evaluate", { expression: locateExpr(text), returnByValue: true }))?.result?.value ?? null;
+  const mouse = (type: string, x: number, y: number) =>
+    send("Input.dispatchMouseEvent", { type, x, y, button: type === "mouseMoved" ? "none" : "left", clickCount: type === "mouseMoved" ? 0 : 1 });
+
+  let spot = await locate();
+  if (!spot) return false;
+  await send("Page.bringToFront").catch(() => {});
+  await send("Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {});
+  await mouse("mouseMoved", spot.x - 3, spot.y - 2);
+  await mouse("mouseMoved", spot.x, spot.y);
+  for (let waited = 0; spot.disabled && waited < waitMs; waited += 250) {
+    await sleep(250);
+    spot = await locate();
+    if (!spot) return false;
+    if (spot.disabled) await mouse("mouseMoved", spot.x + (waited % 500 ? 1 : -1), spot.y);
+  }
+  if (spot.disabled) return false;
+  if (spot.hit) {
+    await mouse("mouseMoved", spot.x, spot.y);
+    await mouse("mousePressed", spot.x, spot.y);
+    await mouse("mouseReleased", spot.x, spot.y);
+    return true;
+  }
   const r = await send<{ result: { value?: boolean } }>("Runtime.evaluate", { expression: clickExpr(text), returnByValue: true });
   return r?.result?.value === true;
 }
