@@ -356,3 +356,39 @@ export function keychainEntriesForDomain(
   }
   return out.sort((a, b) => a.name.localeCompare(b.name));
 }
+
+/**
+ * Adds (or with `update`, updates in place by service AND account) one generic
+ * password item, every value over `security -i` stdin, never argv. Used for a
+ * TOTP seed (`apinj-totp:<name>`), a minted token's own entry, and gh's
+ * per-user keyring item. Throws `vault_error` with fixed text on any failure.
+ */
+export function keychainWriteGeneric(
+  item: { service: string; account: string; value: string; comment?: string; label?: string },
+  opts: { update?: boolean } = {},
+  io: KeychainWriteIo = {},
+): void {
+  const runStdin = io.runStdin ?? realRunStdin;
+  const line = [
+    "add-generic-password",
+    ...(opts.update ? ["-U"] : []),
+    "-s", securityQuote(item.service),
+    "-a", securityQuote(item.account),
+    ...(item.label ? ["-l", securityQuote(item.label)] : []),
+    ...(item.comment ? ["-j", securityQuote(item.comment)] : []),
+    "-w", securityQuote(item.value),
+  ].join(" ") + "\n";
+  try { runStdin(line); }
+  catch { throw new CdpError("vault_error", "keychain write failed"); }
+}
+
+/** Whether an item with this exact service (and account, when given) exists. Attributes only. */
+export function keychainItemExists(service: string, account?: string, io: KeychainIo = {}): boolean {
+  return securityRun(["find-generic-password", "-s", service, ...(account !== undefined ? ["-a", account] : [])], io.run) !== null;
+}
+
+/** Stores the base32 TOTP seed for `apinj:<name>` as `apinj-totp:<name>`. */
+export function keychainStoreTotp(name: string, seed: string, io: KeychainWriteIo = {}): void {
+  if (!/^[A-Z2-7]{16,128}$/.test(seed)) throw new CdpError("vault_error", "value cannot be written safely");
+  keychainWriteGeneric({ service: totpSvc(name), account: name, value: seed }, { update: true }, io);
+}

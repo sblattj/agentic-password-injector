@@ -1,0 +1,31 @@
+#!/bin/bash
+# Fake macOS `security` for the apinj-github e2e test. Logs argv (never a secret) to $APINJ_FAKE_SEC_LOG.
+# Modeled on the parsers in src/vault/keychain.ts: attributes on stdout, exit 44 = item not found.
+printf '%s\n' "$*" >> "$APINJ_FAKE_SEC_LOG"
+ENTRY="github-e2e-user"
+has_w=0; svc=""
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+  case "${args[$i]}" in
+    -w) has_w=1 ;;
+    -s) svc="${args[$((i + 1))]}" ;;
+  esac
+done
+case "$1" in
+  dump-keychain)
+    printf 'keychain: "/fake/login.keychain-db"\nversion: 512\nclass: "genp"\nattributes:\n    "acct"<blob>="e2e-user"\n    "icmt"<blob>="%s"\n    "svce"<blob>="apinj:%s"\n' "$APINJ_FAKE_ORIGIN" "$ENTRY"
+    exit 0 ;;
+  find-generic-password)
+    if [ "$svc" = "apinj:$ENTRY" ]; then
+      if [ "$has_w" = 1 ]; then printf '%s\n' "$APINJ_FAKE_PASSWORD"; exit 0; fi
+      printf 'keychain: "/fake/login.keychain-db"\nversion: 512\nclass: "genp"\nattributes:\n    "acct"<blob>="e2e-user"\n    "icmt"<blob>="%s"\n    "svce"<blob>="apinj:%s"\n' "$APINJ_FAKE_ORIGIN" "$ENTRY"
+      exit 0
+    fi
+    if [ "$svc" = "apinj-totp:$ENTRY" ] && [ "$APINJ_FAKE_HAS_TOTP" = 1 ]; then
+      if [ "$has_w" = 1 ]; then printf '%s\n' "$APINJ_FAKE_SEED"; else printf 'class: "genp"\nattributes:\n    "acct"<blob>="%s"\n' "$ENTRY"; fi
+      exit 0
+    fi
+    echo "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain." >&2
+    exit 44 ;;
+  *) echo "fake security: unsupported" >&2; exit 1 ;;
+esac

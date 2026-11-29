@@ -51,6 +51,7 @@
     "typescript": "5.7.3"
   },
   "bin": {
-    "apinj-accounts": "./src/accounts/cli.ts"
+    "apinj-accounts": "./src/accounts/cli.ts",
+    "apinj-github": "./src/github/cli.ts"
   }
 }

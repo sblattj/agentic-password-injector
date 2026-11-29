@@ -22,6 +22,12 @@ export async function startBrowser(): Promise<void> {
   browser = await launchAccountBrowser(profile, { headed: false });
 }
 
+/** The test browser's CDP base URL (for code that resolves its own tab). */
+export function browserBase(): string {
+  if (!browser) throw new Error("startBrowser() first");
+  return browser.base;
+}
+
 export function stopBrowser(): void {
   browser?.stop();
   browser = null;

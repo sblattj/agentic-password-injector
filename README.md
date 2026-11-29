@@ -374,6 +374,58 @@ How it stays safe:
 - **Pinned means untouched.** A pinned account is never logged in or out by
   this tool, and no other account may use its HOME or your real HOME.
 
+## GitHub sign-in and scoped tokens: `apinj-github`
+
+`apinj-github` signs a GitHub account in on a fresh browser profile, creates a
+personal access token with the scopes and expiry you name (or regenerates the
+one already carrying that name), and hands it to a sink. The token is never
+printed, returned, logged or put on a command line. The CLI's last stdout line
+is JSON metadata only: `{"ok","login","expires","name","scopes","reason"}`.
+
+```bash
+alias apinj-github='bun /path/to/agentic-password-injector/src/github/cli.ts'
+
+# once, in your own terminal: password and authenticator setup key at hidden prompts
+# (GitHub: Settings > Password and authentication > Authenticator app > Add > "setup key")
+apinj-github enroll --account octocat          # -> apinj:github-octocat, apinj-totp:github-octocat
+
+apinj-github mint --account octocat --name ci-octocat --kind classic \
+  --scopes repo,read:org,gist --expires-days 30 --sink gh
+apinj-github confirm --account octocat ...     # same, in the signed-in browser at CDP_BASE
+apinj-github whoami                            # {"login": ...} of the CDP_BASE browser; mints nothing
+apinj-github revoke --sink file:/path/to/tok   # revoke a file-sunk token, proven by a 401
+```
+
+- **Second factor: TOTP first, else GitHub Mobile.** With `apinj-totp:<entry>`
+  stored, the one-time code is typed through the gated `fillTotp` (one code per
+  30 s window, so sign-in and a sudo prompt never reuse one). Without it, the
+  run waits on a GitHub Mobile approval and reports the number to match
+  (`APINJ_ON_NUMBER`; inside a fleet auth step it defaults to
+  `fleet auth number`). Passkey nudges are walked past. The sudo "Confirm
+  access" page is answered with the same password fill or code.
+- **Identity guard.** Every page's signed-in login (`<meta name=user-login>`)
+  must equal `--account`, and it is read again right before the Generate or
+  Regenerate click. After the mint, `GET /user` with the new token must return
+  the same login, the expiry must be the requested one (within 36 h), and a
+  classic token must carry every requested scope. If any check fails, the
+  new token (and only that one) is revoked. Older tokens and grants are never
+  deleted or revoked.
+- **Sinks.** `gh` writes the token for `--account` without switching the
+  active gh account. If that account is already the active one, it uses
+  `gh auth login --with-token` on stdin. Otherwise the token goes into gh's
+  non-active slot: the keyring item `gh:<host>/<login>` (or `oauth_token` with
+  insecure storage) plus the `users` map in `hosts.yml`. `hosts.yml` gets a
+  backup first and a re-parse check after. The write is verified with
+  `gh auth token --user`, and the active login is checked as unchanged.
+  `keychain:SERVICE` writes a new keychain item over `security -i` stdin.
+  `file:PATH` writes a mode-600 file.
+- **Fine-grained tokens** take `--repo-access public|all` (public repositories,
+  read-only, by default); per-permission selection is not supported, and
+  `--scopes` is refused for them.
+- **Credential.** By default the one keychain entry bound to the host whose
+  username is `--account`; zero or several matches fail closed (`--credential`
+  picks one).
+
 ## Development
 
 ```sh
