@@ -15,8 +15,22 @@ import { GateAbort, type Guard } from "./gated.ts";
 export const SUBMIT_FALLBACK_DEFAULT_MS = 3_000;
 const SUBMIT_POLL_MS = 500;
 
-const FORM = `document.querySelector('input[type=password]')?.form`;
-const BUTTON = `f.querySelector('[type=submit],button[type=submit],button')`;
+/**
+ * The password field this run typed into carries PW_ATTR (set by `markPasswordExpr`
+ * before the keystroke). It is found by that stamp first, so a page that flipped
+ * the field to type=text is still recognised as the same field.
+ */
+export const PW_ATTR = "data-apinj-pw";
+const PW = `(document.querySelector('[${PW_ATTR}]')||document.querySelector('input[type=password]'))`;
+const FORM = `${PW}?.form`;
+/**
+ * The form's real submit control: the first of its elements (form-associated ones
+ * included) whose type is submit or image. NOT `querySelector('...,button')`: a
+ * selector list matches in DOM order, so a show-password `<button type=button>`
+ * placed before Sign in was "the submit button", and clicking it revealed the
+ * password and submitted nothing. A control labelled show/hide/reveal is skipped.
+ */
+const BUTTON = `[...f.elements].find(b=>(b.type==='submit'||b.type==='image')&&!/\\b(show|hide|reveal)\\b/i.test((b.getAttribute('aria-label')||'')+' '+(b.innerText||b.value||'')))`;
 
 /** Clicks the password form's submit button; returns the page URL at click time, or null when there is no form/button. */
 export const SUBMIT_CLICK_EXPR =
@@ -25,7 +39,36 @@ export const SUBMIT_CLICK_EXPR =
 /** True while the click has visibly changed nothing: same URL, password field still there and still filled. */
 export function submitStuckExpr(href: string): string {
   return `(()=>{if(location.href!==${JSON.stringify(href)})return false;` +
-    `const p=document.querySelector('input[type=password]');return !!(p&&p.form&&p.isConnected&&p.value)})()`;
+    `const p=${PW};return !!(p&&p.form&&p.isConnected&&p.value)})()`;
+}
+
+/** Page-world: stamps the field `sel` resolves to (light DOM or open shadow roots) as this run's password field. */
+export function markPasswordExpr(sel: string): string {
+  return `(()=>{const e=document.querySelector(${JSON.stringify(sel)});if(!e)return false;e.setAttribute('${PW_ATTR}','1');return true})()`;
+}
+
+/**
+ * Page-world: every field this run stamped goes back to type=password, whatever
+ * the page (or a mis-click) did to it. Returns how many were flipped back. Never
+ * reads a value.
+ */
+export const RESTORE_PASSWORD_EXPR =
+  `(()=>{let n=0;for(const e of document.querySelectorAll('[${PW_ATTR}]')){if(e.type!=='password'){e.type='password';n++}}return n})()`;
+
+/**
+ * Runs `body` with the field `sel` stamped as the password field, and on EVERY
+ * exit (success, a refusal, a throw, a submit that went nowhere) puts any stamped
+ * field back to type=password. A page whose own script reveals the field after a
+ * failed submit, or a show-password toggle hit by mistake, must never leave the
+ * secret readable on screen or in the next snapshot.
+ */
+export async function withPasswordField<T>(send: Send, sel: string, body: () => Promise<T>): Promise<T> {
+  await send("Runtime.evaluate", { expression: markPasswordExpr(sel), returnByValue: true }).catch(() => {});
+  try {
+    return await body();
+  } finally {
+    await send("Runtime.evaluate", { expression: RESTORE_PASSWORD_EXPR, returnByValue: true }).catch(() => {});
+  }
 }
 
 /** form.requestSubmit(button) when the button is the form's own submit button, else form.requestSubmit(). */

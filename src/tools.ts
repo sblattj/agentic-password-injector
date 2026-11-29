@@ -9,7 +9,7 @@ import { gmailSource } from "./codes/gmail.ts";
 import { messagesSource } from "./codes/messages.ts";
 import type { CodeSource } from "./codes/types.ts";
 import { tabRefReason } from "./endpoints.ts";
-import { submitFallbackMs, submitWithFallback } from "./submit.ts";
+import { submitFallbackMs, submitWithFallback, withPasswordField } from "./submit.ts";
 import { GateAbort, fail, gatedOnOrigin, type FillResult, type Guard } from "./gated.ts";
 import { VISIBLE_FN, detectLoginFields, inspectField, typeIntoField, type TypeOptions } from "./inject.ts";
 import { SECRET_FORMATS, isSecretFormat, shape, type SecretFormat } from "./secret.ts";
@@ -413,11 +413,14 @@ export async function fillCredential(args: unknown, d: Deps = REAL_DEPS): Promis
     if (!fields.pass) return fail("no_password_field");
     let secret: string;
     try { secret = cred.getSecret(); } catch (e) { return fail(secretFailReason(e)); }
-    try {
-      await guard();
-      await d.typeIntoField(send, fields.pass, secret, guard, { events });
-    } finally { secret = ""; }
-    return { filled: true };
+    const pass = fields.pass;
+    return withPasswordField(send, pass, async () => {
+      try {
+        await guard();
+        await d.typeIntoField(send, pass, secret, guard, { events });
+      } finally { secret = ""; }
+      return { filled: true };
+    });
   });
 }
 
@@ -433,33 +436,37 @@ export async function login(args: unknown, d: Deps = REAL_DEPS): Promise<FillRes
 
     let secret: string;
     try { secret = cred.getSecret(); } catch (e) { return fail(secretFailReason(e)); }
-    try {
-      // A guard before EACH keystroke, not one before the pair: the username fill
-      // is itself a round-trip the page can navigate under.
-      if (fields.user) {
+    // Every exit below, the submit included, leaves the password field as type=password.
+    const pass = fields.pass;
+    return withPasswordField(send, pass, async () => {
+      try {
+        // A guard before EACH keystroke, not one before the pair: the username fill
+        // is itself a round-trip the page can navigate under.
+        if (fields.user) {
+          await guard();
+          await d.typeIntoField(send, fields.user, cred.username, guard, { events });
+        }
         await guard();
-        await d.typeIntoField(send, fields.user, cred.username, guard, { events });
+        await d.typeIntoField(send, pass, secret, guard, { events });
+      } finally {
+        secret = ""; // drop the plaintext the moment the keystrokes are out
       }
-      await guard();
-      await d.typeIntoField(send, fields.pass, secret, guard, { events });
-    } finally {
-      secret = ""; // drop the plaintext the moment the keystrokes are out
-    }
 
-    let submitted = false;
-    if (submit) {
-      // The fill was itself several round-trips; a navigation that lands after
-      // the password and before the click would have this `.click()` fire on an
-      // attacker document (no secret at risk, but the human authorised a submit
-      // on THEIR bank, not a click on whatever replaced it). Guard, then click.
-      // A click the page ignores (no navigation, field still filled) falls back
-      // to form.requestSubmit(button) after APINJ_SUBMIT_FALLBACK_MS (src/submit.ts).
-      await guard();
-      const r = await submitWithFallback(send, guard, d.sleep ?? realSleep, submitFallbackMs());
-      submitted = r.submitted;
-      if (r.submitVia) return { filled: true, submitted, submitVia: r.submitVia };
-    }
-    return { filled: true, submitted };
+      let submitted = false;
+      if (submit) {
+        // The fill was itself several round-trips; a navigation that lands after
+        // the password and before the click would have this `.click()` fire on an
+        // attacker document (no secret at risk, but the human authorised a submit
+        // on THEIR bank, not a click on whatever replaced it). Guard, then click.
+        // A click the page ignores (no navigation, field still filled) falls back
+        // to form.requestSubmit(button) after APINJ_SUBMIT_FALLBACK_MS (src/submit.ts).
+        await guard();
+        const r = await submitWithFallback(send, guard, d.sleep ?? realSleep, submitFallbackMs());
+        submitted = r.submitted;
+        if (r.submitVia) return { filled: true, submitted, submitVia: r.submitVia };
+      }
+      return { filled: true, submitted };
+    });
   });
 }
 
