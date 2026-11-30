@@ -119,6 +119,7 @@ With `CDP_ENDPOINTS` set, a `tabId` of `endpoint:<name>/<targetId>` reaches anot
 - **SMS and email codes are bound to the site, not to the message.** `fill_sms_code` checks the tab against your saved credential, but it cannot prove the code was meant for that site: a code from another service that arrives during the wait is typed in. Pass `since` right before you click "Send code" to keep the window short. Authenticator-app TOTP works only if you store the seed yourself.
 - **`fill_sms_code` needs Full Disk Access** for the app running the server (System Settings > Privacy & Security > Full Disk Access, enable your terminal or the Claude app). Without it the tool returns `messages_access_denied` with a fixed `hint` (set `APINJ_FDA_HINT` to name your own launcher or grant script); it never asks for sudo. macOS charges the access to the process that launched the server (for a launchd job, the job's program), so under launchd prefer a small dedicated launcher binary as the job's program and grant only that, rather than a shared `node`/`bun`/`uv`. At startup the server logs `messages db: readable|denied|error` to stderr, so a grant can be checked in its own log (`APINJ_MESSAGES_PROBE=0` turns that off).
 - **`fill_email_code` is Gmail only for now** and needs `APINJ_GMAIL_TOKEN_FILE` pointing at an `authorized_user` OAuth token file with the `gmail.readonly` scope (the shape Google's workspace MCP servers write). To watch several inboxes, join their token files with the path delimiter (`:` on macOS and Linux), e.g. `APINJ_GMAIL_TOKEN_FILE=~/tokens/work.json:~/tokens/personal.json`: every inbox is read and merged newest first, and an inbox whose token fails is skipped while the others still answer. Tokens are refreshed in memory only, one per file. Without any usable file the tool returns `email_source_unavailable`. The source is pluggable (`CodeSource`, `src/codes/types.ts`).
+- **Typing into a background tab brings it to the front.** Chromium drops typed text in a tab that is not visible, and focus emulation does not change that, so every fill first checks `document.visibilityState` and, if the tab is hidden, calls `Page.bringToFront` before typing. `APINJ_ACTIVATE_HIDDEN_TAB=0` turns that off; a fill into a hidden tab then returns `input_dropped`.
 - **Passkey ceremonies need a visible tab.** Chromium refuses WebAuthn in a tab that is not visible (a background tab, a minimised window) with "page does not have focus", so the tools return `tab_not_visible` instead of trying. Agent passkeys are separate credentials the agent owns; they are not your synced passkeys and they do not sync anywhere.
 - **macOS only.** The vault backends shell out to `security`, the browser stores live under `~/Library`, and the consent dialog is `osascript`.
 - **Chromium-family browser with a CDP debug port required.** Vivaldi, Arc, Chrome, Edge, Brave. No Firefox, no Safari.
@@ -146,7 +147,7 @@ With `CDP_ENDPOINTS` set, a `tabId` of `endpoint:<name>/<targetId>` reaches anot
 - `tabId` is a **CDP target id**, always explicit, never "the active tab". A bare id is a tab in the `CDP_BASE` browser. `endpoint:<name>/<targetId>` (cdp-toolkit's selector form) is a tab in a browser named in `CDP_ENDPOINTS`; see [Several browsers](#several-browsers-named-endpoints).
 - `domain` is the domain of the *saved credential* (`github.com`), and must be a registrable domain.
 - `name` selects a specific credential when several share a domain: a Vivaldi or Arc row whose username is `name`, or the Keychain entry stored under `apinj:<name>`. A supplied `name` that matches nothing is a miss, never a substitution — returning a different account would show the wrong username in the dialog.
-- `login` is one origin check and **one** dialog for username + password (+ optional submit). `fill_credential` exists for identifier-first flows (Google, Microsoft) where the password field isn't on the page yet.
+- `login` is one origin check and **one** dialog for username + password (+ optional submit). `fill_credential` exists for identifier-first flows (Google, Microsoft) where the password field isn't on the page yet. On a remembered-username form (the username is shown masked, with no input for it) `login` fills only the password. The username box must be in the password's own `<form>`, so a site search box elsewhere on the page is never typed into.
 - `fill_totp` reads the seed, computes the code, types it, and drops both. Neither is ever returned.
 - `fill_secret` types a **named non-credential secret** — an SSN, a freeze PIN, a date of birth, an account number. It takes no `domain`: the Keychain entry `apinj:<name>` *is* the lookup key, and its stored origin is the binding. See [named secrets](#9-named-secrets-are-a-narrower-capability-not-a-selector-api) below and `docs/keychain-setup.md`.
 - `save_credential` adds a Keychain login without the model ever seeing the password. The caller names the entry, the site and the username; a native macOS dialog with a **hidden** answer field asks the human to type or paste the password, and the value goes straight from that dialog to `security -i` over stdin (never argv, never a return value). The dialog **always** appears, whatever `APINJ_CONFIRM` says, because only a human can supply the secret. The entry is `apinj:<name>` bound to the normalised origin, so `login({ domain, name })` finds it afterwards. See `docs/keychain-setup.md`.
@@ -373,6 +374,58 @@ How it stays safe:
   the device-approval origin (`drive`, `src/accounts/drive.ts`).
 - **Pinned means untouched.** A pinned account is never logged in or out by
   this tool, and no other account may use its HOME or your real HOME.
+
+## GitHub sign-in and scoped tokens: `apinj-github`
+
+`apinj-github` signs a GitHub account in on a fresh browser profile, creates a
+personal access token with the scopes and expiry you name (or regenerates the
+one already carrying that name), and hands it to a sink. The token is never
+printed, returned, logged or put on a command line. The CLI's last stdout line
+is JSON metadata only: `{"ok","login","expires","name","scopes","reason"}`.
+
+```bash
+alias apinj-github='bun /path/to/agentic-password-injector/src/github/cli.ts'
+
+# once, in your own terminal: password and authenticator setup key at hidden prompts
+# (GitHub: Settings > Password and authentication > Authenticator app > Add > "setup key")
+apinj-github enroll --account octocat          # -> apinj:github-octocat, apinj-totp:github-octocat
+
+apinj-github mint --account octocat --name ci-octocat --kind classic \
+  --scopes repo,read:org,gist --expires-days 30 --sink gh
+apinj-github confirm --account octocat ...     # same, in the signed-in browser at CDP_BASE
+apinj-github whoami                            # {"login": ...} of the CDP_BASE browser; mints nothing
+apinj-github revoke --sink file:/path/to/tok   # revoke a file-sunk token, proven by a 401
+```
+
+- **Second factor: TOTP first, else GitHub Mobile.** With `apinj-totp:<entry>`
+  stored, the one-time code is typed through the gated `fillTotp` (one code per
+  30 s window, so sign-in and a sudo prompt never reuse one). Without it, the
+  run waits on a GitHub Mobile approval and reports the number to match
+  (`APINJ_ON_NUMBER`; inside a fleet auth step it defaults to
+  `fleet auth number`). Passkey nudges are walked past. The sudo "Confirm
+  access" page is answered with the same password fill or code.
+- **Identity guard.** Every page's signed-in login (`<meta name=user-login>`)
+  must equal `--account`, and it is read again right before the Generate or
+  Regenerate click. After the mint, `GET /user` with the new token must return
+  the same login, the expiry must be the requested one (within 36 h), and a
+  classic token must carry every requested scope. If any check fails, the
+  new token (and only that one) is revoked. Older tokens and grants are never
+  deleted or revoked.
+- **Sinks.** `gh` writes the token for `--account` without switching the
+  active gh account. If that account is already the active one, it uses
+  `gh auth login --with-token` on stdin. Otherwise the token goes into gh's
+  non-active slot: the keyring item `gh:<host>/<login>` (or `oauth_token` with
+  insecure storage) plus the `users` map in `hosts.yml`. `hosts.yml` gets a
+  backup first and a re-parse check after. The write is verified with
+  `gh auth token --user`, and the active login is checked as unchanged.
+  `keychain:SERVICE` writes a new keychain item over `security -i` stdin.
+  `file:PATH` writes a mode-600 file.
+- **Fine-grained tokens** take `--repo-access public|all` (public repositories,
+  read-only, by default); per-permission selection is not supported, and
+  `--scopes` is refused for them.
+- **Credential.** By default the one keychain entry bound to the host whose
+  username is `--account`; zero or several matches fail closed (`--credential`
+  picks one).
 
 ## Development
 

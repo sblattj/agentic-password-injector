@@ -86,8 +86,10 @@ export function isItemNotFound(e: unknown): boolean {
 export type SecurityRunner = (args: string[]) => string;
 export interface KeychainIo { run?: SecurityRunner }
 
+// 64 MB: `dump-keychain` lists every item's attributes, and the 1 MB default
+// would turn a large keychain into a spurious vault fault for every listing.
 const realRun: SecurityRunner = (args) =>
-  execFileSync("security", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  execFileSync("security", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
 
 function securityRun(args: string[], run: SecurityRunner = realRun): string | null {
   try {
@@ -314,4 +316,79 @@ export function keychainHasTotp(name: string, io: KeychainIo = {}): boolean {
 export function keychainTotpSeed(name: string, io: KeychainIo = {}): string | null {
   const w = securityRun(["find-generic-password", "-s", totpSvc(name), "-w"], io.run);
   return w === null ? null : (w.trim() || null);
+}
+
+/** One `apinj:<name>` entry, as `list_credentials` reports it. Attributes only. */
+export interface KeychainEntryMeta { name: string; origin: string; username: string }
+
+/**
+ * Every `apinj:<name>` entry whose BOUND origin's host is `domain` or a subdomain
+ * of it, found by walking `security dump-keychain` WITHOUT `-d`: that lists
+ * attributes only (service, account, comment), decrypts nothing and raises no
+ * prompt. A lookup by `apinj:<domain>` alone misses every entry saved under its
+ * own name (`apinj:github-work` bound to https://github.com), so a listing for
+ * github.com showed nothing for a credential `login {name}` would have used.
+ *
+ * TOTP seeds (`apinj-totp:`) are not credentials and are never listed here; an
+ * entry with no origin binding cannot match a domain and is skipped. The dump's
+ * text stays in this function: it is parsed, never logged or returned.
+ */
+export function keychainEntriesForDomain(
+  domain: string,
+  matches: (host: string, domain: string) => boolean,
+  io: KeychainIo = {},
+): KeychainEntryMeta[] {
+  const dump = securityRun(["dump-keychain"], io.run);
+  if (dump === null) return [];
+  const out: KeychainEntryMeta[] = [];
+  const seen = new Set<string>();
+  for (const block of dump.split(/^keychain: /m)) {
+    const svce = block.match(/"svce"<blob>="apinj:([^"]+)"/);
+    if (!svce || !/^class: "genp"/m.test(block)) continue;
+    const name = svce[1];
+    const { origin } = parseComment(block);
+    if (!origin || seen.has(name)) continue;
+    let host: string;
+    try { host = new URL(origin).hostname; } catch { continue; }
+    if (!matches(host, domain)) continue;
+    seen.add(name);
+    out.push({ name, origin, username: parseAcct(block) ?? "" });
+  }
+  return out.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * Adds (or with `update`, updates in place by service AND account) one generic
+ * password item, every value over `security -i` stdin, never argv. Used for a
+ * TOTP seed (`apinj-totp:<name>`), a minted token's own entry, and gh's
+ * per-user keyring item. Throws `vault_error` with fixed text on any failure.
+ */
+export function keychainWriteGeneric(
+  item: { service: string; account: string; value: string; comment?: string; label?: string },
+  opts: { update?: boolean } = {},
+  io: KeychainWriteIo = {},
+): void {
+  const runStdin = io.runStdin ?? realRunStdin;
+  const line = [
+    "add-generic-password",
+    ...(opts.update ? ["-U"] : []),
+    "-s", securityQuote(item.service),
+    "-a", securityQuote(item.account),
+    ...(item.label ? ["-l", securityQuote(item.label)] : []),
+    ...(item.comment ? ["-j", securityQuote(item.comment)] : []),
+    "-w", securityQuote(item.value),
+  ].join(" ") + "\n";
+  try { runStdin(line); }
+  catch { throw new CdpError("vault_error", "keychain write failed"); }
+}
+
+/** Whether an item with this exact service (and account, when given) exists. Attributes only. */
+export function keychainItemExists(service: string, account?: string, io: KeychainIo = {}): boolean {
+  return securityRun(["find-generic-password", "-s", service, ...(account !== undefined ? ["-a", account] : [])], io.run) !== null;
+}
+
+/** Stores the base32 TOTP seed for `apinj:<name>` as `apinj-totp:<name>`. */
+export function keychainStoreTotp(name: string, seed: string, io: KeychainWriteIo = {}): void {
+  if (!/^[A-Z2-7]{16,128}$/.test(seed)) throw new CdpError("vault_error", "value cannot be written safely");
+  keychainWriteGeneric({ service: totpSvc(name), account: name, value: seed }, { update: true }, io);
 }
