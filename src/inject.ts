@@ -1,7 +1,11 @@
 import type { Send } from "./cdp.ts";
 import { CdpError } from "./cdp.ts";
 
-export interface InputInfo { sel: string; type: string; visible: boolean; idx: number; }
+/**
+ * `form`: the index of the input's <form> in document.forms, -1 when it has none
+ * (absent from older callers and test shims, which read as "unknown").
+ */
+export interface InputInfo { sel: string; type: string; visible: boolean; idx: number; form?: number; }
 
 /**
  * A page-world expression fragment that decides whether `e` is a field a HUMAN
@@ -84,7 +88,13 @@ export function chooseFields(inputs: InputInfo[]): { user?: string; pass?: strin
   if (passes.length > 1) return { ambiguous: true };
   const pass = passes[0];
   if (!pass) return {};
-  const user = [...vis].reverse().find((i) => i.idx < pass.idx && (i.type === "email" || i.type === "text"));
+  // A password inside a <form> takes its username from the same form only. A
+  // remembered-username sign-in shows the username as a masked widget, not an
+  // input, and the nearest text box before the password can then be a site
+  // search outside the form: typing the username there would put it on screen.
+  const sameForm = (i: InputInfo) =>
+    pass.form === undefined || pass.form < 0 || i.form === undefined || i.form === pass.form;
+  const user = [...vis].reverse().find((i) => i.idx < pass.idx && (i.type === "email" || i.type === "text") && sameForm(i));
   return user ? { user: user.sel, pass: pass.sel } : { pass: pass.sel };
 }
 
@@ -236,6 +246,29 @@ export interface TypeOptions {
   events?: boolean;
 }
 
+/**
+ * A background tab (document.visibilityState 'hidden') silently drops
+ * Input.insertText and Input.dispatchKeyEvent. Emulation.setFocusEmulationEnabled
+ * makes the page REPORT visible and focused, but the text is still dropped
+ * (measured in Vivaldi 156: 0 characters landed with it, 12 of 12 after
+ * Page.bringToFront). So bring the tab to the front, then wait for the page to
+ * see it. Boolean page reads only; nothing here touches a field.
+ * APINJ_ACTIVATE_HIDDEN_TAB=0 turns this off (the fill then reports input_dropped).
+ */
+export async function bringToFrontIfHidden(send: Send, sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms))): Promise<void> {
+  if (process.env.APINJ_ACTIVATE_HIDDEN_TAB === "0") return;
+  const hidden = async () => {
+    const r = await send<{ result: { value?: unknown } }>("Runtime.evaluate", {
+      expression: "document.visibilityState==='hidden'",
+      returnByValue: true,
+    }).catch(() => null);
+    return r?.result?.value === true;
+  };
+  if (!(await hidden())) return;
+  await send("Page.bringToFront").catch(() => {});
+  for (let i = 0; i < 20 && (await hidden()); i++) await sleep(50);
+}
+
 export async function typeIntoField(
   send: Send,
   selector: string,
@@ -243,6 +276,7 @@ export async function typeIntoField(
   guard: PreInsertGuard = NO_GUARD,
   opts: TypeOptions = {},
 ): Promise<void> {
+  await bringToFrontIfHidden(send);
   const objectId = await resolveObjectId(send, selector);
   await send("Runtime.callFunctionOn", {
     objectId,
@@ -261,9 +295,9 @@ export async function typeIntoField(
   // no branch in which the insert below runs on an unverified document.
   await guard();
   await send("Input.insertText", { text: value }); // real keystrokes; value never returned
-  // A background tab (document.visibilityState 'hidden', e.g. any non-active tab
-  // of a windowed browser) silently drops Input.insertText: focus checks pass and
-  // the field stays empty. Report that instead of {filled:true}.
+  // A tab that is still hidden (bringToFrontIfHidden turned off, or the browser
+  // refused) silently drops Input.insertText: focus checks pass and the field
+  // stays empty. Report that instead of {filled:true}.
   const landed = await send<{ result: { value?: boolean } }>("Runtime.callFunctionOn", {
     objectId,
     functionDeclaration: LANDED_CHECK,
@@ -289,7 +323,8 @@ export async function typeIntoField(
 export const DETECT_EXPR =
   `(()=>{const vis=${VISIBLE_FN};const els=[...document.querySelectorAll('input')];` +
   `return els.map((e,idx)=>{e.setAttribute('data-apinj','i'+idx);` +
-  `return {sel:'[data-apinj="i'+idx+'"]',type:(e.type||'text'),visible:vis(e),idx};});})()`;
+  `let form=-1;try{form=e.form?[...document.forms].indexOf(e.form):-1}catch(_){}` +
+  `return {sel:'[data-apinj="i'+idx+'"]',type:(e.type||'text'),visible:vis(e),idx,form};});})()`;
 
 export async function detectLoginFields(send: Send): Promise<{ user?: string; pass?: string; ambiguous?: boolean }> {
   const r = await send<{ result: { value: InputInfo[] } }>("Runtime.evaluate", {

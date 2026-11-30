@@ -30,6 +30,12 @@ interface Call { method: string; params: any }
 function mkSend(opts: { objectId?: string | null; focusHolds: boolean | (() => boolean); lands?: boolean }) {
   const calls: Call[] = [];
   const send: Send = (async (method: string, params: any = {}) => {
+    // The visible-tab probe (bringToFrontIfHidden, tested on its own below) answers
+    // "visible" and is kept out of `calls`, so these order checks stay about
+    // focus, verify, guard and insert.
+    if (method === "Runtime.evaluate" && params.expression === "document.visibilityState==='hidden'") {
+      return { result: { value: false } };
+    }
     calls.push({ method, params });
     if (method === "Runtime.evaluate") {
       return { result: { objectId: opts.objectId === undefined ? "OBJ-1" : opts.objectId } };
@@ -536,4 +542,52 @@ test("EVENTS: the clear's input event is composed too — React sees it through 
     c.method === "Runtime.callFunctionOn" &&
     !String(c.params.functionDeclaration).includes("document.activeElement"))!;
   expect(String(focus.params.functionDeclaration)).toContain("bubbles:true,composed:true");
+});
+
+// ── A remembered-username form: the username comes from the password's form only ──
+test("chooseFields: a text box outside the password's form is not the username", () => {
+  const f = chooseFields([
+    { sel: "#search", type: "text", visible: true, idx: 0, form: -1 },
+    { sel: "#pw", type: "password", visible: true, idx: 1, form: 0 },
+  ]);
+  expect(f).toEqual({ pass: "#pw" });
+});
+test("chooseFields: the username in the same form is still chosen (control)", () => {
+  const f = chooseFields([
+    { sel: "#search", type: "text", visible: true, idx: 0, form: -1 },
+    { sel: "#u", type: "text", visible: true, idx: 1, form: 0 },
+    { sel: "#pw", type: "password", visible: true, idx: 2, form: 0 },
+  ]);
+  expect(f).toEqual({ user: "#u", pass: "#pw" });
+});
+test("chooseFields: a formless password still takes the preceding box", () => {
+  const f = chooseFields([
+    { sel: "#u", type: "text", visible: true, idx: 0, form: -1 },
+    { sel: "#pw", type: "password", visible: true, idx: 1, form: -1 },
+  ]);
+  expect(f).toEqual({ user: "#u", pass: "#pw" });
+});
+
+// ── A hidden tab is brought to the front before typing ──
+test("bringToFrontIfHidden: a hidden tab gets Page.bringToFront, a visible one does not", async () => {
+  const { bringToFrontIfHidden } = await import("../src/inject.ts");
+  for (const [hiddenAtFirst, want] of [[true, 1], [false, 0]] as const) {
+    let hidden = hiddenAtFirst;
+    const calls: string[] = [];
+    const send = (async (m: string) => {
+      calls.push(m);
+      if (m === "Page.bringToFront") { hidden = false; return {}; }
+      return { result: { value: hidden } };
+    }) as Send;
+    await bringToFrontIfHidden(send, async () => {});
+    expect(calls.filter((c) => c === "Page.bringToFront").length).toBe(want);
+  }
+});
+test("bringToFrontIfHidden: APINJ_ACTIVATE_HIDDEN_TAB=0 leaves the tab alone", async () => {
+  const { bringToFrontIfHidden } = await import("../src/inject.ts");
+  const calls: string[] = [];
+  const send = (async (m: string) => { calls.push(m); return { result: { value: true } }; }) as Send;
+  process.env.APINJ_ACTIVATE_HIDDEN_TAB = "0";
+  try { await bringToFrontIfHidden(send, async () => {}); } finally { delete process.env.APINJ_ACTIVATE_HIDDEN_TAB; }
+  expect(calls).toEqual([]);
 });
