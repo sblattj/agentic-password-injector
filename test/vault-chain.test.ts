@@ -1,20 +1,25 @@
 import { expect, test } from "bun:test";
-import { resolveCredentialWith } from "../src/vault/index.ts";
+import { KNOWN_STORES, resolveCredentialWith } from "../src/vault/index.ts";
+// Arc is opt-in since it left the default order, but these tests cover the chain's
+// semantics with every known store wired, so they pass the full order explicitly.
+// An explicit order argument still wins. Only the default-order test below calls the bare default.
+const chainAll = (b: Parameters<typeof resolveCredentialWith>[0], d: string, o: { name?: string }, order: readonly (typeof KNOWN_STORES)[number][] = KNOWN_STORES) =>
+  resolveCredentialWith(b, d, o, order);
 import { arcLookup, vivaldiLookup, chromiumLookup, VIVALDI, ARC, classifyCopyError } from "../src/vault/chromium.ts";
 import { CdpError } from "../src/cdp.ts";
 import { readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 const cred = (u: string) => ({ origin: "https://x.com", username: u, getSecret: () => "s" });
 test("arc hit wins", async () => {
-  const r = await resolveCredentialWith({ arc: async () => cred("a"), keychain: async () => cred("k") }, "x.com", {});
+  const r = await chainAll({ arc: async () => cred("a"), keychain: async () => cred("k") }, "x.com", {});
   expect(r).toMatchObject({ backend: "arc" }); expect((r as any).cred.username).toBe("a");
 });
 test("falls back to keychain on arc miss", async () => {
-  const r = await resolveCredentialWith({ arc: async () => null, keychain: async () => cred("k") }, "x.com", {});
+  const r = await chainAll({ arc: async () => null, keychain: async () => cred("k") }, "x.com", {});
   expect(r).toMatchObject({ backend: "keychain" });
 });
 test("reports not found with tried list", async () => {
-  const r = await resolveCredentialWith({ arc: async () => null, keychain: async () => null }, "x.com", {});
+  const r = await chainAll({ arc: async () => null, keychain: async () => null }, "x.com", {});
   expect(r).toEqual({ found: false, tried: ["arc", "keychain"] });
 });
 
@@ -49,7 +54,7 @@ test("a denied Arc read surfaces as vault_locked through the chain, NOT not_foun
   const denied = Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
   let err: any;
   try {
-    await resolveCredentialWith(
+    await chainAll(
       { arc: (d) => arcLookup(d, { copy: () => { throw denied; } }), keychain: async () => null },
       "x.com", {},
     );
@@ -67,7 +72,7 @@ test("the temp dir is cleaned up even when the copy is denied", async () => {
 
 test("an absent Arc DB still falls through to keychain", async () => {
   const enoent = Object.assign(new Error("ENOENT"), { code: "ENOENT" });
-  const r = await resolveCredentialWith(
+  const r = await chainAll(
     { arc: (d) => arcLookup(d, { copy: () => { throw enoent; } }), keychain: async () => cred("k") },
     "x.com", {},
   );
@@ -116,7 +121,7 @@ test("arcLookup returns a MISS when the named credential is not in Arc", async (
 });
 
 test("the chain returns the NAMED credential, not the first Arc hit", async () => {
-  const r = await resolveCredentialWith(
+  const r = await chainAll(
     { arc: (d, o) => arcLookup(d, { copy: seedArcDb(TWO) }, o), keychain: async () => null },
     "github.com", { name: "work-github" },
   );
@@ -125,7 +130,7 @@ test("the chain returns the NAMED credential, not the first Arc hit", async () =
 });
 
 test("a name that matches NOTHING is not_found — never the other credential", async () => {
-  const r = await resolveCredentialWith(
+  const r = await chainAll(
     { arc: (d, o) => arcLookup(d, { copy: seedArcDb(TWO) }, o), keychain: async () => null },
     "github.com", { name: "nobody" },
   );
@@ -134,7 +139,7 @@ test("a name that matches NOTHING is not_found — never the other credential", 
 
 test("a backend that IGNORES the name cannot smuggle a mismatched credential through", async () => {
   // Belt-and-braces: the chain re-checks the identity it asked for.
-  const r = await resolveCredentialWith(
+  const r = await chainAll(
     { arc: async () => cred("personal"), keychain: async () => null },
     "github.com", { name: "work-github" },
   );
@@ -143,7 +148,7 @@ test("a backend that IGNORES the name cannot smuggle a mismatched credential thr
 
 test("a named Keychain entry still resolves even when its username differs", async () => {
   // The Keychain is keyed by ENTRY name; the acct inside it is the username.
-  const r = await resolveCredentialWith(
+  const r = await chainAll(
     { arc: async () => null, keychain: async (n) => (n === "work-github" ? cred("alice") : null) },
     "github.com", { name: "work-github" },
   );
@@ -154,7 +159,7 @@ test("a named Keychain entry still resolves even when its username differs", asy
 // ── Finding 6: an Arc FAULT must not block the Keychain fallback ─────────────
 
 test("an Arc vault_locked fault still lets a Keychain credential through", async () => {
-  const r = await resolveCredentialWith(
+  const r = await chainAll(
     { arc: async () => { throw new CE("vault_locked", "Arc unreadable"); }, keychain: async () => cred("k") },
     "x.com", {},
   );
@@ -164,7 +169,7 @@ test("an Arc vault_locked fault still lets a Keychain credential through", async
 test("an Arc fault with NO keychain hit surfaces vault_locked, not not_found", async () => {
   let err: any;
   try {
-    await resolveCredentialWith(
+    await chainAll(
       { arc: async () => { throw new CE("vault_locked", "Arc unreadable"); }, keychain: async () => null },
       "x.com", {},
     );
@@ -242,7 +247,7 @@ test("chromiumLookup reads the path of the profile it is given", async () => {
 });
 
 test("a Vivaldi hit wins over Arc and Keychain", async () => {
-  const r = await resolveCredentialWith(
+  const r = await chainAll(
     {
       vivaldi: (d, o) => vivaldiLookup(d, { copy: seedArcDb(ROW("viv")) }, o),
       arc: (d, o) => arcLookup(d, { copy: seedArcDb(ROW("arc")) }, o),
@@ -255,7 +260,7 @@ test("a Vivaldi hit wins over Arc and Keychain", async () => {
 });
 
 test("a missing Vivaldi profile falls through to Arc", async () => {
-  const r = await resolveCredentialWith(
+  const r = await chainAll(
     {
       vivaldi: (d, o) => vivaldiLookup(d, { copy: () => { throw enoentErr; } }, o),
       arc: (d, o) => arcLookup(d, { copy: seedArcDb(ROW("arc")) }, o),
@@ -267,7 +272,7 @@ test("a missing Vivaldi profile falls through to Arc", async () => {
 });
 
 test("a Vivaldi fault does not block Arc", async () => {
-  const r = await resolveCredentialWith(
+  const r = await chainAll(
     {
       vivaldi: (d, o) => vivaldiLookup(d, { copy: () => { throw deniedErr; } }, o),
       arc: (d, o) => arcLookup(d, { copy: seedArcDb(ROW("arc")) }, o),
@@ -279,7 +284,7 @@ test("a Vivaldi fault does not block Arc", async () => {
 });
 
 test("a Vivaldi fault and an Arc miss still let Keychain through", async () => {
-  const r = await resolveCredentialWith(
+  const r = await chainAll(
     {
       vivaldi: (d, o) => vivaldiLookup(d, { copy: () => { throw deniedErr; } }, o),
       arc: (d, o) => arcLookup(d, { copy: () => { throw enoentErr; } }, o),
@@ -293,7 +298,7 @@ test("a Vivaldi fault and an Arc miss still let Keychain through", async () => {
 test("a Vivaldi fault with every other store missing surfaces vault_locked", async () => {
   let err: any;
   try {
-    await resolveCredentialWith(
+    await chainAll(
       {
         vivaldi: (d, o) => vivaldiLookup(d, { copy: () => { throw deniedErr; } }, o),
         arc: async () => null,
@@ -308,7 +313,7 @@ test("a Vivaldi fault with every other store missing surfaces vault_locked", asy
 });
 
 test("a named lookup keeps the exact-username rule per store, Vivaldi miss then Arc hit", async () => {
-  const r = await resolveCredentialWith(
+  const r = await chainAll(
     {
       vivaldi: (d, o) => vivaldiLookup(d, { copy: seedArcDb(ROW("other")) }, o),
       arc: (d, o) => arcLookup(d, { copy: seedArcDb(ROW("wanted")) }, o),
@@ -320,7 +325,7 @@ test("a named lookup keeps the exact-username rule per store, Vivaldi miss then 
 });
 
 test("not-found lists all three stores in order", async () => {
-  const r = await resolveCredentialWith({ vivaldi: async () => null, arc: async () => null, keychain: async () => null }, "x.com", {});
+  const r = await chainAll({ vivaldi: async () => null, arc: async () => null, keychain: async () => null }, "x.com", {});
   expect(r).toEqual({ found: false, tried: ["vivaldi", "arc", "keychain"] });
 });
 
@@ -338,28 +343,39 @@ test("Helium profile: path and Keychain service name", () => {
   expect(ARC.keychainService).toBe("Arc Safe Storage");
 });
 
-test("default order is helium, vivaldi, arc, then keychain", async () => {
-  expect([...DEFAULT_STORE_ORDER]).toEqual(["helium", "vivaldi", "arc"]);
+test("default order is helium, vivaldi, then keychain; arc is not read by default", async () => {
+  expect([...DEFAULT_STORE_ORDER]).toEqual(["helium", "vivaldi"]);
+  expect([...KNOWN_STORES]).toEqual(["helium", "vivaldi", "arc"]);
   const r = await resolveCredentialWith(
     { helium: async () => null, vivaldi: async () => null, arc: async () => null, keychain: async () => null }, "x.com", {});
-  expect(r).toEqual({ found: false, tried: ["helium", "vivaldi", "arc", "keychain"] });
+  expect(r).toEqual({ found: false, tried: ["helium", "vivaldi", "keychain"] });
+});
+
+test("an Arc row that would hit is ignored under the default order", async () => {
+  let arcCalled = false;
+  const r = await chainAll(
+    { helium: async () => null, vivaldi: async () => null, arc: async () => { arcCalled = true; return cred("a"); }, keychain: async () => cred("k") },
+    "x.com", {}, parseStoreOrder(undefined));
+  expect(r).toMatchObject({ backend: "keychain" });
+  expect(arcCalled).toBe(false);
 });
 
 test("helium wins over vivaldi and arc when all hit", async () => {
-  const r = await resolveCredentialWith(
+  const r = await chainAll(
     { helium: async () => cred("h"), vivaldi: async () => cred("v"), arc: async () => cred("a"), keychain: async () => cred("k") }, "x.com", {});
   expect(r).toMatchObject({ backend: "helium" });
 });
 
 test("an explicit order is honoured, and omitted stores are not tried", async () => {
   const b = { helium: async () => cred("h"), vivaldi: async () => cred("v"), arc: async () => cred("a"), keychain: async () => null };
-  expect(await resolveCredentialWith(b, "x.com", {}, ["arc", "helium"])).toMatchObject({ backend: "arc" });
-  expect(await resolveCredentialWith({ ...b, arc: async () => null }, "x.com", {}, ["arc"])).toEqual({ found: false, tried: ["arc", "keychain"] });
+  expect(await chainAll(b, "x.com", {}, ["arc", "helium"])).toMatchObject({ backend: "arc" });
+  expect(await chainAll({ ...b, arc: async () => null }, "x.com", {}, ["arc"])).toEqual({ found: false, tried: ["arc", "keychain"] });
 });
 
 test("parseStoreOrder: unset/blank is the default, a list is ordered, case and spaces tolerated", () => {
-  expect(parseStoreOrder(undefined)).toEqual(["helium", "vivaldi", "arc"]);
-  expect(parseStoreOrder("  ")).toEqual(["helium", "vivaldi", "arc"]);
+  expect(parseStoreOrder(undefined)).toEqual(["helium", "vivaldi"]);
+  expect(parseStoreOrder("  ")).toEqual(["helium", "vivaldi"]);
+  expect(parseStoreOrder("helium,vivaldi,arc")).toEqual(["helium", "vivaldi", "arc"]); // arc stays opt-in
   expect(parseStoreOrder("arc, Vivaldi")).toEqual(["arc", "vivaldi"]);
 });
 

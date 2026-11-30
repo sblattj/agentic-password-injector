@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Arc is no longer read by default: unset `APINJ_BROWSER_STORES` now means Helium,
+  then Vivaldi, then the Keychain. Arc is still a known store name, so
+  `APINJ_BROWSER_STORES=helium,vivaldi,arc` keeps the old order.
+
 ## [0.10.0] - 2026-11-30
 
 ### Added

@@ -3,11 +3,14 @@ import { CdpError } from "../cdp.ts";
 import { keychainLookup } from "./keychain.ts";
 
 export type BrowserStore = "helium" | "vivaldi" | "arc";
-export const DEFAULT_STORE_ORDER: readonly BrowserStore[] = ["helium", "vivaldi", "arc"];
+/** Every store name `APINJ_BROWSER_STORES` accepts. Arc is opt-in only (being sunset). */
+export const KNOWN_STORES: readonly BrowserStore[] = ["helium", "vivaldi", "arc"];
+/** What is read when `APINJ_BROWSER_STORES` is unset: Helium, then Vivaldi. Arc is not read by default. */
+export const DEFAULT_STORE_ORDER: readonly BrowserStore[] = ["helium", "vivaldi"];
 
 /**
  * Parse `APINJ_BROWSER_STORES` (a comma list from helium,vivaldi,arc). Unset or blank
- * means the default order. An unknown or duplicated name throws: a typo must not
+ * means the default order (helium, vivaldi; arc only when listed). An unknown or duplicated name throws: a typo must not
  * silently drop the store the user meant to read first.
  */
 export function parseStoreOrder(raw: string | undefined): BrowserStore[] {
@@ -15,8 +18,8 @@ export function parseStoreOrder(raw: string | undefined): BrowserStore[] {
   const out: BrowserStore[] = [];
   for (const part of raw.split(",")) {
     const n = part.trim().toLowerCase();
-    if (!(DEFAULT_STORE_ORDER as readonly string[]).includes(n)) {
-      throw new CdpError("invalid_config", `APINJ_BROWSER_STORES: unknown store "${part.trim()}" (allowed: ${DEFAULT_STORE_ORDER.join(", ")})`);
+    if (!(KNOWN_STORES as readonly string[]).includes(n)) {
+      throw new CdpError("invalid_config", `APINJ_BROWSER_STORES: unknown store "${part.trim()}" (allowed: ${KNOWN_STORES.join(", ")})`);
     }
     if (out.includes(n as BrowserStore)) throw new CdpError("invalid_config", `APINJ_BROWSER_STORES: duplicate store "${n}"`);
     out.push(n as BrowserStore);
@@ -34,7 +37,7 @@ type Backends = {
 export type Resolved = { cred: Cred; backend: BrowserStore | "keychain" } | { found: false; tried: string[] };
 
 /**
- * Resolution order is Helium, Vivaldi, Arc (overridable with `APINJ_BROWSER_STORES`), then Keychain, with two rules the caller depends on:
+ * Resolution order is Helium, Vivaldi (overridable with `APINJ_BROWSER_STORES`, which can also add Arc), then Keychain, with two rules the caller depends on:
  *
  * 1. `name` SELECTS. When it is supplied the returned credential must be the one
  *    the name identifies: a browser row whose username is `name`, or the Keychain

@@ -122,7 +122,7 @@ With `CDP_ENDPOINTS` set, a `tabId` of `endpoint:<name>/<targetId>` reaches anot
 - **Passkey ceremonies need a visible tab.** Chromium refuses WebAuthn in a tab that is not visible (a background tab, a minimised window) with "page does not have focus", so the tools return `tab_not_visible` instead of trying. Agent passkeys are separate credentials the agent owns; they are not your synced passkeys and they do not sync anywhere.
 - **macOS only.** The vault backends shell out to `security`, the browser stores live under `~/Library`, and the consent dialog is `osascript`.
 - **Chromium-family browser with a CDP debug port required.** Helium, Vivaldi, Arc, Chrome, Edge, Brave. No Firefox, no Safari.
-- **Helium, Vivaldi and Arc are the only browser *vault* backends** (looked up in that order, then the Keychain; set `APINJ_BROWSER_STORES=arc,helium`, a comma list from `helium,vivaldi,arc`, to reorder or drop stores, and an unknown name is an error, `parseStoreOrder`, `src/vault/index.ts`). Chrome's own store is not read yet (the backend interface is pluggable; a `1password-op` backend doesn't exist either).
+- **Helium, Vivaldi and Arc are the only browser *vault* backends.** By default Helium then Vivaldi are read, then the Keychain; Arc is opt-in (set `APINJ_BROWSER_STORES=helium,vivaldi,arc`, a comma list from `helium,vivaldi,arc`, to add Arc, reorder, or drop stores, and an unknown name is an error, `parseStoreOrder`, `src/vault/index.ts`). Chrome's own store is not read yet (the backend interface is pluggable; a `1password-op` backend doesn't exist either).
 - **Bun-only.** `bun:sqlite`, `bun:test`, and direct `.ts` imports have no node equivalent, so there is no node engine range that would be true. Not zero-dependency either: it depends on `@modelcontextprotocol/sdk`.
 - **The origin gate is the security boundary, and it is only as good as the stored origin.** A credential bound to a page that itself has an XSS is still injectable into that page.
 
@@ -236,7 +236,7 @@ The first fill will make macOS prompt for Keychain access (for the `Helium Stora
 
 ## Importing credentials
 
-**Helium, Vivaldi and Arc — nothing to do.** Their saved logins are read directly (Helium first, then Vivaldi, then Arc, unless `APINJ_BROWSER_STORES` says otherwise) and already carry their real origin.
+**Helium, Vivaldi and Arc — nothing to do.** Their saved logins are read directly (Helium first, then Vivaldi; Arc only when `APINJ_BROWSER_STORES` lists it) and already carry their real origin.
 
 **macOS Keychain — one command per credential.** The origin goes in the generic-password *comment* attribute (`-j`), and is **mandatory**: without it the credential is refused with `no_origin_binding`.
 
