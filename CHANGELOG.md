@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-11-30
+
+### Added
+
+- Helium (`net.imput.helium`) is a browser password store, tried FIRST. Its
+  Keychain service is `Helium Storage Key`; logins are read from
+  `~/Library/Application Support/net.imput.helium/Default/Login Data`. The
+  resolved backend is reported as `helium`.
+- `APINJ_BROWSER_STORES`: a comma list from `helium,vivaldi,arc` sets the store
+  order (stores left out are not read). Unset keeps the default order, Helium,
+  Vivaldi, Arc, then the Keychain. An unknown or repeated name is an
+  `invalid_config` error, never a silent drop.
+
+### Changed
+
+- `src/vault/arc.ts` is now `src/vault/chromium.ts` (it already held the generic
+  Chromium reader). Default store order changes from Vivaldi, Arc to Helium,
+  Vivaldi, Arc.
+
 ## [0.9.0] - 2026-11-29
 
 ### Added

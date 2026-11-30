@@ -19,7 +19,7 @@ import {
   isStorablePassword, isStorableUsername, keychainExisting, keychainHasTotp, keychainSecret, keychainStore,
   keychainTotpSeed, type NewCredential, type SecretEntry,
 } from "./vault/keychain.ts";
-import type { Cred } from "./vault/arc.ts";
+import type { Cred } from "./vault/chromium.ts";
 
 export interface ToolSchema { name: string; description: string; inputSchema: Record<string, unknown>; }
 export const MANIFEST: ToolSchema[] = [];

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import type { Cred } from "./arc.ts";
+import type { Cred } from "./chromium.ts";
 import { CdpError } from "../cdp.ts";
 
 // Keychain-backed credentials must carry the origin they are bound to, stored in

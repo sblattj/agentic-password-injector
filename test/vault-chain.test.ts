@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { resolveCredentialWith } from "../src/vault/index.ts";
-import { arcLookup, vivaldiLookup, chromiumLookup, VIVALDI, ARC, classifyCopyError } from "../src/vault/arc.ts";
+import { arcLookup, vivaldiLookup, chromiumLookup, VIVALDI, ARC, classifyCopyError } from "../src/vault/chromium.ts";
 import { CdpError } from "../src/cdp.ts";
 import { readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -79,7 +79,7 @@ test("an absent Arc DB still falls through to keychain", async () => {
 // ── Finding 1: an explicit `name` SELECTS; it never silently substitutes ─────
 
 import { Database } from "bun:sqlite";
-import { hostMatches, isRegistrableDomain } from "../src/vault/arc.ts";
+import { hostMatches, isRegistrableDomain } from "../src/vault/chromium.ts";
 import { keychainLookup } from "../src/vault/keychain.ts";
 import { CdpError as CE } from "../src/cdp.ts";
 
@@ -322,4 +322,72 @@ test("a named lookup keeps the exact-username rule per store, Vivaldi miss then 
 test("not-found lists all three stores in order", async () => {
   const r = await resolveCredentialWith({ vivaldi: async () => null, arc: async () => null, keychain: async () => null }, "x.com", {});
   expect(r).toEqual({ found: false, tried: ["vivaldi", "arc", "keychain"] });
+});
+
+// ── Helium as a peer store, configurable order ──────────────────────────────
+
+import { HELIUM, heliumLookup } from "../src/vault/chromium.ts";
+import { DEFAULT_STORE_ORDER, parseStoreOrder, resolveCredential } from "../src/vault/index.ts";
+import { encryptCBCForTest, pbkdf2Key } from "../src/vault/decrypt.ts";
+
+test("Helium profile: path and Keychain service name", () => {
+  expect(HELIUM.name).toBe("Helium");
+  expect(HELIUM.loginDataPath).toBe("Library/Application Support/net.imput.helium/Default/Login Data");
+  expect(HELIUM.keychainService).toBe("Helium Storage Key");
+  expect(VIVALDI.keychainService).toBe("Vivaldi Safe Storage");
+  expect(ARC.keychainService).toBe("Arc Safe Storage");
+});
+
+test("default order is helium, vivaldi, arc, then keychain", async () => {
+  expect([...DEFAULT_STORE_ORDER]).toEqual(["helium", "vivaldi", "arc"]);
+  const r = await resolveCredentialWith(
+    { helium: async () => null, vivaldi: async () => null, arc: async () => null, keychain: async () => null }, "x.com", {});
+  expect(r).toEqual({ found: false, tried: ["helium", "vivaldi", "arc", "keychain"] });
+});
+
+test("helium wins over vivaldi and arc when all hit", async () => {
+  const r = await resolveCredentialWith(
+    { helium: async () => cred("h"), vivaldi: async () => cred("v"), arc: async () => cred("a"), keychain: async () => cred("k") }, "x.com", {});
+  expect(r).toMatchObject({ backend: "helium" });
+});
+
+test("an explicit order is honoured, and omitted stores are not tried", async () => {
+  const b = { helium: async () => cred("h"), vivaldi: async () => cred("v"), arc: async () => cred("a"), keychain: async () => null };
+  expect(await resolveCredentialWith(b, "x.com", {}, ["arc", "helium"])).toMatchObject({ backend: "arc" });
+  expect(await resolveCredentialWith({ ...b, arc: async () => null }, "x.com", {}, ["arc"])).toEqual({ found: false, tried: ["arc", "keychain"] });
+});
+
+test("parseStoreOrder: unset/blank is the default, a list is ordered, case and spaces tolerated", () => {
+  expect(parseStoreOrder(undefined)).toEqual(["helium", "vivaldi", "arc"]);
+  expect(parseStoreOrder("  ")).toEqual(["helium", "vivaldi", "arc"]);
+  expect(parseStoreOrder("arc, Vivaldi")).toEqual(["arc", "vivaldi"]);
+});
+
+test("parseStoreOrder: an unknown or duplicate name fails loud", () => {
+  expect(() => parseStoreOrder("helium,chrome")).toThrow(/unknown store "chrome"/);
+  expect(() => parseStoreOrder("helium,helium")).toThrow(/duplicate/);
+  try { parseStoreOrder("nope"); } catch (e: any) { expect(e.code).toBe("invalid_config"); }
+});
+
+test("resolveCredential reads APINJ_BROWSER_STORES and throws on an unknown name", async () => {
+  const prev = process.env.APINJ_BROWSER_STORES;
+  process.env.APINJ_BROWSER_STORES = "helium,bogus";
+  try { await expect(resolveCredential("x.com")).rejects.toThrow(/unknown store "bogus"/); }
+  finally { if (prev === undefined) delete process.env.APINJ_BROWSER_STORES; else process.env.APINJ_BROWSER_STORES = prev; }
+});
+
+test("round trip: v10 encrypt under a fake key, decrypt through the Helium profile", async () => {
+  const fake = "fake-helium-storage-key";
+  const blob = encryptCBCForTest(pbkdf2Key(fake), "hunter2-é");
+  const seen: string[] = [];
+  const copy = (_s: string, dest: string) => {
+    const db = new Database(dest, { create: true });
+    db.run("CREATE TABLE logins (origin_url TEXT, username_value TEXT, password_value BLOB)");
+    db.run("INSERT INTO logins VALUES (?, ?, ?)", ["https://app.example.com/login", "alice", blob]);
+    db.close();
+  };
+  const c = await heliumLookup("example.com", { copy, keySecret: (p) => { seen.push(p.keychainService); return fake; } });
+  expect(c?.username).toBe("alice");
+  expect(c?.getSecret()).toBe("hunter2-é");
+  expect(seen).toEqual(["Helium Storage Key"]);
 });

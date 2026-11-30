@@ -934,7 +934,7 @@ test("FIX5: a working has_totp probe still reports both values", async () => {
 
 test("FIX7: both guards refuse every shared public suffix, and neither list has drifted", async () => {
   const { PUBLIC_SUFFIXES } = await import("../src/domain.ts");
-  const { isRegistrableDomain } = await import("../src/vault/arc.ts");
+  const { isRegistrableDomain } = await import("../src/vault/chromium.ts");
   expect(PUBLIC_SUFFIXES.size).toBeGreaterThan(100);
   for (const s of PUBLIC_SUFFIXES) {
     expect(isValidDomain(s)).toBe(false);

@@ -1,16 +1,40 @@
-import { arcLookup, vivaldiLookup, type Cred } from "./arc.ts";
+import { arcLookup, heliumLookup, vivaldiLookup, type Cred } from "./chromium.ts";
+import { CdpError } from "../cdp.ts";
 import { keychainLookup } from "./keychain.ts";
 
-type Backends = {
-  /** Optional so a caller can chain a subset; production wires all three. */
-  vivaldi?: (d: string, opts: { name?: string }) => Promise<Cred | null>;
-  arc: (d: string, opts: { name?: string }) => Promise<Cred | null>;
-  keychain: (n: string) => Promise<Cred | null>;
-};
-export type Resolved = { cred: Cred; backend: "vivaldi" | "arc" | "keychain" } | { found: false; tried: string[] };
+export type BrowserStore = "helium" | "vivaldi" | "arc";
+export const DEFAULT_STORE_ORDER: readonly BrowserStore[] = ["helium", "vivaldi", "arc"];
 
 /**
- * Resolution order is Vivaldi, then Arc, then Keychain, with two rules the caller depends on:
+ * Parse `APINJ_BROWSER_STORES` (a comma list from helium,vivaldi,arc). Unset or blank
+ * means the default order. An unknown or duplicated name throws: a typo must not
+ * silently drop the store the user meant to read first.
+ */
+export function parseStoreOrder(raw: string | undefined): BrowserStore[] {
+  if (raw === undefined || raw.trim() === "") return [...DEFAULT_STORE_ORDER];
+  const out: BrowserStore[] = [];
+  for (const part of raw.split(",")) {
+    const n = part.trim().toLowerCase();
+    if (!(DEFAULT_STORE_ORDER as readonly string[]).includes(n)) {
+      throw new CdpError("invalid_config", `APINJ_BROWSER_STORES: unknown store "${part.trim()}" (allowed: ${DEFAULT_STORE_ORDER.join(", ")})`);
+    }
+    if (out.includes(n as BrowserStore)) throw new CdpError("invalid_config", `APINJ_BROWSER_STORES: duplicate store "${n}"`);
+    out.push(n as BrowserStore);
+  }
+  return out;
+}
+
+type Backends = {
+  /** Optional so a caller can chain a subset; production wires all four. */
+  helium?: (d: string, opts: { name?: string }) => Promise<Cred | null>;
+  vivaldi?: (d: string, opts: { name?: string }) => Promise<Cred | null>;
+  arc?: (d: string, opts: { name?: string }) => Promise<Cred | null>;
+  keychain: (n: string) => Promise<Cred | null>;
+};
+export type Resolved = { cred: Cred; backend: BrowserStore | "keychain" } | { found: false; tried: string[] };
+
+/**
+ * Resolution order is Helium, Vivaldi, Arc (overridable with `APINJ_BROWSER_STORES`), then Keychain, with two rules the caller depends on:
  *
  * 1. `name` SELECTS. When it is supplied the returned credential must be the one
  *    the name identifies: a browser row whose username is `name`, or the Keychain
@@ -27,12 +51,12 @@ export type Resolved = { cred: Cred; backend: "vivaldi" | "arc" | "keychain" } |
  *    degrades into `not_found`, the fault-reads-as-miss shape invariant #3 forbids.
  *    A browser that is not installed is a MISS, not a fault.
  */
-export async function resolveCredentialWith(b: Backends, domain: string, opts: { name?: string }): Promise<Resolved> {
+export async function resolveCredentialWith(b: Backends, domain: string, opts: { name?: string }, order: readonly BrowserStore[] = DEFAULT_STORE_ORDER): Promise<Resolved> {
   const name = opts.name;
   const tried: string[] = [];
   let fault: unknown = null;
 
-  const stores: ["vivaldi" | "arc", ((d: string, o: { name?: string }) => Promise<Cred | null>) | undefined][] = [["vivaldi", b.vivaldi], ["arc", b.arc]];
+  const stores = order.map((l) => [l, b[l]] as const);
   for (const [label, lookup] of stores) {
     if (!lookup) continue;
     tried.push(label);
@@ -52,6 +76,7 @@ export async function resolveCredentialWith(b: Backends, domain: string, opts: {
   return { found: false, tried };
 }
 
-export function resolveCredential(domain: string, opts: { name?: string } = {}): Promise<Resolved> {
-  return resolveCredentialWith({ vivaldi: (d, o) => vivaldiLookup(d, {}, o), arc: (d, o) => arcLookup(d, {}, o), keychain: keychainLookup }, domain, opts);
+export async function resolveCredential(domain: string, opts: { name?: string } = {}): Promise<Resolved> {
+  const order = parseStoreOrder(process.env.APINJ_BROWSER_STORES);
+  return resolveCredentialWith({ helium: (d, o) => heliumLookup(d, {}, o), vivaldi: (d, o) => vivaldiLookup(d, {}, o), arc: (d, o) => arcLookup(d, {}, o), keychain: keychainLookup }, domain, opts, order);
 }

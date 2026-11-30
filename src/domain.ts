@@ -4,7 +4,7 @@
 //
 // Two independent guards refuse a lookup key that matches everything:
 // `tools.ts:isValidDomain` at the tool entry point, and
-// `vault/arc.ts:isRegistrableDomain` inside the vault. Keeping BOTH functions is
+// `vault/chromium.ts:isRegistrableDomain` inside the vault. Keeping BOTH functions is
 // defence in depth (a bug in one is caught by the other), but keeping two copies
 // of the SUFFIX LIST was not defence — it was drift: the vault's copy had fallen
 // 78 entries behind, so `list_credentials({domain:"co.ke"})` was refused at the

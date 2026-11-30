@@ -13,9 +13,15 @@ export interface BrowserProfile {
   name: string;
   /** Path of the `Login Data` file, relative to the home directory. */
   loginDataPath: string;
-  /** macOS Keychain service holding the "<name> Safe Storage" key. */
+  /** macOS Keychain service holding the browser's encryption key ("<name> Safe Storage"; Helium: "Helium Storage Key"). */
   keychainService: string;
 }
+export const HELIUM: BrowserProfile = {
+  name: "Helium",
+  loginDataPath: "Library/Application Support/net.imput.helium/Default/Login Data",
+  // Helium names its Keychain item "Helium Storage Key", not "Helium Safe Storage".
+  keychainService: "Helium Storage Key",
+};
 export const VIVALDI: BrowserProfile = {
   name: "Vivaldi",
   loginDataPath: "Library/Application Support/Vivaldi/Default/Login Data",
@@ -87,7 +93,11 @@ export function classifyCopyError(e: unknown): "missing" | "denied" {
   return "denied";
 }
 
-export interface ArcIo { copy?: (src: string, dest: string) => void }
+export interface ArcIo {
+  copy?: (src: string, dest: string) => void;
+  /** Test seam: replaces the Keychain read of the browser's encryption key. */
+  keySecret?: (p: BrowserProfile) => string;
+}
 export type BrowserIo = ArcIo;
 
 /** Read saved logins from any Chromium-family browser described by `profile`. */
@@ -117,11 +127,12 @@ export async function chromiumLookup(profile: BrowserProfile, domain: string, io
       try { return hostMatches(new URL(r.origin_url).hostname, domain); } catch { return false; }
     });
     if (!row) return null;
-    return { origin: new URL(row.origin_url).origin, username: row.username_value, getSecret: () => decryptChromium(Buffer.from(row.password_value), keychainSecret(profile)) };
+    return { origin: new URL(row.origin_url).origin, username: row.username_value, getSecret: () => decryptChromium(Buffer.from(row.password_value), (io.keySecret ?? keychainSecret)(profile)) };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }
 
+export const heliumLookup = (domain: string, io: BrowserIo = {}, opts: { name?: string } = {}) => chromiumLookup(HELIUM, domain, io, opts);
 export const vivaldiLookup = (domain: string, io: BrowserIo = {}, opts: { name?: string } = {}) => chromiumLookup(VIVALDI, domain, io, opts);
 export const arcLookup = (domain: string, io: BrowserIo = {}, opts: { name?: string } = {}) => chromiumLookup(ARC, domain, io, opts);
