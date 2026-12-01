@@ -421,6 +421,42 @@ test("drive: a nudge with no skip reopens the device page once, then stops with 
   expect(logs.some((l) => l.includes("never registering"))).toBe(true);
 });
 
+/** Runs stateExpr against a page with no elements: only origin, path and body text. */
+function classify(origin: string, pathname: string, text: string): PageState {
+  const document = { body: { innerText: text }, querySelectorAll: () => [] };
+  return new Function("document", "location", `return ${stateExpr(["next", "sign in", "yes"])}`)(document, { origin, pathname });
+}
+
+test("stateExpr: 'Let's keep your account secure' (/SAS/ProcessAuth) is a nudge, not a Next button page", () => {
+  const s = classify(SIGNIN, "/common/SAS/ProcessAuth", "Let\u2019s keep your account secure\nWe'll help you set up another way to verify it's you.\nNext\nNot now");
+  expect(s.kind).toBe("nudge");
+  expect(classify(NUDGE, "/register", "").kind).toBe("nudge");
+  expect(classify(SIGNIN, "/common/login", "Enter code").kind).toBe("unknown");
+});
+
+test("drive: on ProcessAuth the driver clicks 'Not now', never 'Next', and goes on to the portal", async () => {
+  const { d, clicks } = labeledPage([
+    { s: { origin: SIGNIN, kind: "nudge" }, labels: ["next", "not now"], on: { "not now": 1 } },
+    { s: { origin: APPROVE, kind: "approved" }, labels: [] },
+  ]);
+  const r = await drive(d, { signinOrigin: SIGNIN, approveOrigins: [APPROVE], timeoutMs: 60_000, hasTotp: true });
+  expect(r).toEqual({ ok: true });
+  expect(clicks).toEqual(["not now"]);
+});
+
+test("drive: landing on mysignins /register anyway goes back to the start page once and registers nothing", async () => {
+  const { d, clicks, logs } = labeledPage([
+    { s: { origin: NUDGE, kind: "nudge" }, labels: [] },
+  ]);
+  let reopened = 0;
+  d.reopenDevice = async () => { reopened++; clicks.push("(start)"); };
+  const r = await drive(d, { signinOrigin: SIGNIN, approveOrigins: [APPROVE], timeoutMs: 60_000, hasTotp: true });
+  expect(reopened).toBe(1);
+  expect(clicks).toEqual(["(start)"]);
+  expect(r).toEqual({ ok: false, reason: "passkey_nudge_no_skip", origin: NUDGE });
+  expect(logs.some((l) => l.includes("back to the start page, never registering"))).toBe(true);
+});
+
 test("drive: a push page walked straight to the code is still reported (pushSent)", async () => {
   const pushes: (string | undefined)[] = [];
   const { d } = labeledPage([

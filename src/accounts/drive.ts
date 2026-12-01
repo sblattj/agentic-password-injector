@@ -21,7 +21,11 @@ const ALL_FN =
 /** `passkey`: the IdP offers a passkey / security key (never used here). */
 /** `push`: the IdP waits for an authenticator-app approval; `number` is the one to match, if shown. */
 /** `picker`: the IdP lists several remembered accounts ("Pick an account"); one must be chosen explicitly. */
-/** `nudge`: after sign-in, the IdP asks to register a passkey ("Sign in faster with your face, fingerprint, or PIN"). Skipped, never registered. */
+/**
+ * `nudge`: after sign-in, the IdP asks to register a passkey ("Sign in faster with your face, fingerprint, or PIN")
+ * or another method ("Let's keep your account secure" on /SAS/ProcessAuth, whose Next opens mysignins /register).
+ * Skipped by its "Not now"/skip link, never registered, never "Next".
+ */
 export type PageKind = "username" | "password" | "otp" | "push" | "passkey" | "picker" | "nudge" | "approved" | "button" | "unknown";
 
 /** `identity`: the account the IdP page says it is signing in (its header), lower-cased; never an input value. */
@@ -96,6 +100,8 @@ export const PUSH_WAIT_MS = 90_000;
 /** Where Microsoft shows its post-sign-in passkey registration nudge. */
 export const NUDGE_ORIGINS = ["https://mysignins.microsoft.com"];
 /** Exact labels that leave a registration nudge without registering anything (best first). Never "next". */
+/** Body text of Microsoft's "set up another way to verify" interstitial (/SAS/ProcessAuth). */
+export const SETUP_NUDGE_TEXT = /let.s keep your account secure|we.ll help you set up another way to verify/;
 export const NUDGE_SKIP_LINKS = ["skip for now", "skip setup", "skip", "not now", "ask later", "ask me later", "maybe later", "i'll do it later", "remind me later"];
 /** Opens the nudge's alternatives, where the skip link usually is. Clicked at most once per nudge. */
 export const NUDGE_MORE = "other options";
@@ -115,7 +121,7 @@ export function stateExpr(buttons: string[]): string {
     `const has=(f)=>ins.some(f);` +
     `const body=(document.body&&document.body.innerText||'').slice(0,4000).toLowerCase();` +
     `let kind='unknown';` +
-    `const nudge=${JSON.stringify(NUDGE_ORIGINS)}.includes(location.origin)&&/^\\/register/i.test(location.pathname)||/sign in faster with your face, fingerprint,? or pin/.test(body);` +
+    `const nudge=${JSON.stringify(NUDGE_ORIGINS)}.includes(location.origin)&&/^\\/register/i.test(location.pathname)||/sign in faster with your face, fingerprint,? or pin/.test(body)||${SETUP_NUDGE_TEXT}.test(body);` +
     `if(nudge)kind='nudge';else{` +
     `if(has(i=>i.type==='password'))kind='password';` +
     `else if(has(i=>i.autocomplete==='one-time-code'||/^(otc|otp|totp|code)$/i.test(i.name||'')))kind='otp';` +
@@ -219,7 +225,7 @@ export async function drive(d: DriverDeps, o: DriveOptions): Promise<DriveResult
       }
       if (!nudgeReopened && d.reopenDevice) {
         nudgeReopened = true;
-        d.log?.("no skip on the nudge: back to the device approval page");
+        d.log?.("no skip on the nudge: back to the start page, never registering");
         await d.reopenDevice();
         await d.sleep(2000);
         continue;
