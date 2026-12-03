@@ -7,6 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-03
+
+Fixes #10: TOTP seeds: keep them off argv, add save_totp, allow a stored
+fill-origin mapping for fill_totp.
+
+Fixes #11: login submit: pages that ignore untrusted clicks stay on the form;
+add a trusted-click fallback.
+
+### Added
+
+- `save_totp` stores an authenticator seed as `apinj-totp:<name>` while you
+  enrol, without the seed passing through the model. The server reads it from
+  the page (an `otpauth://` link, the "enter this key" text or input, or a QR
+  image via the browser's `BarcodeDetector`); there is no seed argument. It is
+  written over `security -i` stdin, read back, and used once to compute a code;
+  `confirm: true` types that first code into the confirm box. Returns metadata
+  only, never the seed, a mask of it, or a code. An existing seed is refused
+  (`exists`).
+- `fill_totp` may type on a **mapped** origin: the origin the seed was enrolled
+  on (set by `save_totp`) or a `fill=` origin added to the entry's comment by
+  hand. The consent dialog names the mapped origin, one stderr line records it,
+  and the result carries `mappedOrigin`. The mapping is read from the stored
+  entry only, never from a call argument.
+
+- `login` with `submit: true`: when the scripted click visibly did nothing,
+  a trusted mouse click (CDP `Input.dispatchMouseEvent`, with focus emulation
+  so a background tab receives it) at the button's centre comes before the
+  `requestSubmit` fallback, for pages that only act on `event.isTrusted`. It is
+  sent only when the element at that point is the button, after the
+  navigation guard. `submitVia` can now be `trustedClick`.
+
+### Changed
+
+- Docs no longer put a secret on the `security` command line: credential
+  examples end in a bare `-w` (security prompts), and the TOTP seed example
+  reads it with a hidden prompt and feeds `security -i` on stdin. A test fails
+  on any `-w` literal in the docs.
+
 ## [0.11.0] - 2026-11-30
 
 ### Changed
