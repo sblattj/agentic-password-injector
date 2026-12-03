@@ -859,11 +859,11 @@ test("login reports submitted from the page's own answer", async () => {
 
 // ── Registration ─────────────────────────────────────────────────────────────
 
-test("all ten tools are registered with schemas", () => {
+test("all eleven tools are registered with schemas", () => {
   const names = MANIFEST.map((m) => m.name).sort();
   expect(names).toEqual([
     "fill_credential", "fill_email_code", "fill_secret", "fill_sms_code", "fill_totp", "list_credentials", "login",
-    "passkey_login", "passkey_register", "save_credential",
+    "passkey_login", "passkey_register", "save_credential", "save_totp",
   ]);
   for (const m of MANIFEST) {
     expect(typeof TOOLS[m.name]).toBe("function");

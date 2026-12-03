@@ -1,8 +1,10 @@
 import { type CdpError, getLoaderId, getOrigin, resolveTarget, withConn, type Send } from "./cdp.ts";
 import { type ConsentOutcome, confirmInjection, confirmSecretInjection, consentTimeoutS, dialogRequired, promptForPassword } from "./consent.ts";
 import { PUBLIC_SUFFIXES } from "./domain.ts";
+import { originMatches } from "./origin.ts";
 import { isValidSecretName, normalizeSaveOrigin } from "./validate.ts";
 import { PASSKEY_TOOLS } from "./passkeys.ts";
+import { SAVE_TOTP_META } from "./save-totp-schema.ts";
 import { confirmKind } from "./consent.ts";
 import { extractCode } from "./codes/extract.ts";
 import { gmailSource } from "./codes/gmail.ts";
@@ -17,7 +19,7 @@ import { totpCode } from "./totp.ts";
 import { resolveCredential, type Resolved } from "./vault/index.ts";
 import {
   isStorablePassword, isStorableUsername, keychainExisting, keychainHasTotp, keychainSecret, keychainStore,
-  keychainTotpSeed, type NewCredential, type SecretEntry,
+  keychainTotpEntry, keychainTotpSeed, type NewCredential, type SecretEntry,
 } from "./vault/keychain.ts";
 import type { Cred } from "./vault/chromium.ts";
 
@@ -50,6 +52,13 @@ export interface Deps {
   totpCode: (seed: string) => string;
   keychainHasTotp: (name: string) => boolean;
   keychainTotpSeed: (name: string) => string | null;
+  /**
+   * The `apinj-totp:<name>` entry's STORED fill-origin mapping (issue #10):
+   * attributes only. Optional so older test doubles keep the old behaviour.
+   */
+  keychainTotpEntry?: (name: string) => { origin: string; fill: string[] } | null;
+  /** Where a mapped fill is logged. Defaults to stderr (the MCP server's log). */
+  log?: (line: string) => void;
   /** Waits between submit checks (login's requestSubmit fallback). Defaults to a real timer. */
   sleep?: (ms: number) => Promise<void>;
 }
@@ -73,6 +82,8 @@ export const REAL_DEPS: Deps = {
   totpCode: (seed) => totpCode(seed),
   keychainHasTotp,
   keychainTotpSeed,
+  keychainTotpEntry: (name) => keychainTotpEntry(name),
+  log: (line) => console.error(line),
 };
 
 // ── Shapes ───────────────────────────────────────────────────────────────────
@@ -175,8 +186,10 @@ function vaultFailReason(e: unknown): string {
 async function gated(
   d: Deps,
   args: { tabId?: unknown; domain?: unknown; name?: unknown },
-  run: (send: Send, cred: Cred, guard: Guard) => Promise<FillResult>,
+  run: (send: Send, cred: Cred, guard: Guard, boundOrigin: string) => Promise<FillResult>,
   consent?: (cred: Cred) => Promise<boolean | ConsentOutcome>,
+  /** Extra origins from a STORED mapping (fill_totp only). Never from call args. */
+  alsoAllow: (cred: Cred) => string[] = () => [],
 ): Promise<FillResult> {
   const tabId = typeof args.tabId === "string" ? args.tabId : "";
   const domain = typeof args.domain === "string" ? args.domain : "";
@@ -203,9 +216,11 @@ async function gated(
 
   // The human authorises the BOUND origin — the same value the gate enforces.
   return gatedOnOrigin(
-    d, tabId, savedOrigin,
-    consent ? () => consent(cred) : () => d.confirmInjection(savedOrigin, cred.username, domain),
-    (send, guard) => run(send, cred, guard),
+    d, tabId, [savedOrigin, ...alsoAllow(cred)],
+    // The dialog names the origin the tab actually matched: for a mapped TOTP
+    // fill that is the mapped origin, which is where the code will land.
+    consent ? () => consent(cred) : (bound) => d.confirmInjection(bound, cred.username, domain),
+    (send, guard, bound) => run(send, cred, guard, bound),
   );
 }
 
@@ -470,11 +485,26 @@ export async function fillTotp(args: unknown, d: Deps = REAL_DEPS): Promise<Fill
   const selector = typeof a.selector === "string" && a.selector ? a.selector : null;
   const domain = typeof a.domain === "string" ? a.domain : "";
   const name = typeof a.name === "string" ? a.name : undefined;
+  const entryName = name ?? domain;
 
-  return gated(d, (args ?? {}) as any, async (send, _cred, guard) => {
+  // Issue #10: the enrol confirm box often sits on another origin than the
+  // login. The seed's entry may carry a STORED mapping (where it was enrolled,
+  // plus `fill=` origins a human added). It is read here, attributes only, and
+  // never from `args`: a caller-chosen fill origin would let a steered model
+  // aim a live code at any page. A vault fault reading it is a fault, not "no
+  // mapping".
+  let mapped: string[] = [];
+  if (d.keychainTotpEntry && isValidDomain(domain)) {
+    try {
+      const e = d.keychainTotpEntry(entryName);
+      if (e) mapped = [e.origin, ...e.fill].filter(Boolean);
+    } catch (e) { return fail(vaultFailReason(e)); }
+  }
+
+  return gated(d, (args ?? {}) as any, async (send, cred, guard, bound) => {
     // The seed is read here, used here, and dropped here. It is never returned,
     // never logged, and the generated code is never returned either.
-    const seed = d.keychainTotpSeed(name ?? domain);
+    const seed = d.keychainTotpSeed(entryName);
     if (!seed) return fail("no_totp");
 
     let sel = selector;
@@ -487,8 +517,14 @@ export async function fillTotp(args: unknown, d: Deps = REAL_DEPS): Promise<Fill
       await guard();
       await d.typeIntoField(send, sel, code, guard);
     } finally { code = ""; }
-    return { filled: true };
-  });
+    if (originMatches(bound, savedOriginFor(cred))) return { filled: true };
+    // A mapped fill is never silent: one stderr line per use, names only.
+    (d.log ?? ((l: string) => console.error(l)))(
+      `[agentic-password-injector] fill_totp: apinj-totp:${entryName.replace(/[^\x21-\x7e]/g, "?")} typed on mapped origin ${bound} ` +
+      `(credential bound to ${savedOriginFor(cred)})`,
+    );
+    return { filled: true, mappedOrigin: bound };
+  }, undefined, () => mapped);
 }
 
 // ── fill_secret ──────────────────────────────────────────────────────────────
@@ -944,5 +980,9 @@ register(
   { type: "object", properties: CODE_PROPS, required: ["tabId", "domain"], additionalProperties: false },
   (args) => fillEmailCode(args),
 );
+
+// Loaded on first call: totp-enrol.ts imports this module, so a static import back is an init-order cycle.
+register(SAVE_TOTP_META.name, SAVE_TOTP_META.description, SAVE_TOTP_META.inputSchema as unknown as Record<string, unknown>,
+  async (args) => (await import("./totp-enrol.ts")).saveTotp(args));
 
 for (const t of PASSKEY_TOOLS) register(t.name, t.description, t.inputSchema as unknown as Record<string, unknown>, t.fn);

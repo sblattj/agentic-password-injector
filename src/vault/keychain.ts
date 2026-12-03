@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import type { Cred } from "./chromium.ts";
 import { CdpError } from "../cdp.ts";
+import { normalizeSaveOrigin } from "../validate.ts";
 
 // Keychain-backed credentials must carry the origin they are bound to, stored in
 // the generic-password *comment* attribute (`-j`). Without it the origin gate has
@@ -301,17 +302,80 @@ export function keychainStore(c: NewCredential, opts: { replace?: { account: str
 function totpSvc(name: string) { return `apinj-totp:${name}`; }
 
 /**
+ * Which keychain the TOTP functions talk to. Unset = the user's default search
+ * list (production). The tests set it to a throwaway keychain file so they never
+ * touch the login keychain; `security` takes it as the trailing positional
+ * argument on both argv and `-i` lines.
+ */
+export interface TotpIo { run?: SecurityRunner; runStdin?: SecurityStdinRunner; keychain?: string }
+const kcArgs = (io: TotpIo) => (io.keychain ? [io.keychain] : []);
+
+/**
  * Fault vs miss (I1): these two used to be bare catch-alls, so a LOCKED keychain
  * or a denied ACL reported `has_totp:false` / `no_totp` — "you never configured
  * TOTP" — for a seed that exists. Both now route through `securityRun`, which
  * returns null ONLY for errSecItemNotFound and throws `vault_locked` otherwise.
  */
-export function keychainHasTotp(name: string, io: KeychainIo = {}): boolean {
-  return securityRun(["find-generic-password", "-s", totpSvc(name)], io.run) !== null;
+export function keychainHasTotp(name: string, io: TotpIo = {}): boolean {
+  return securityRun(["find-generic-password", "-s", totpSvc(name), ...kcArgs(io)], io.run) !== null;
 }
 
 /** Reads the base32 TOTP seed. NEVER let the return value cross a tool boundary. */
-export function keychainTotpSeed(name: string, io: KeychainIo = {}): string | null {
-  const w = securityRun(["find-generic-password", "-s", totpSvc(name), "-w"], io.run);
+export function keychainTotpSeed(name: string, io: TotpIo = {}): string | null {
+  const w = securityRun(["find-generic-password", "-s", totpSvc(name), "-w", ...kcArgs(io)], io.run);
   return w === null ? null : (w.trim() || null);
+}
+
+/**
+ * The origins a seed may be typed into BESIDES its credential's origin (issue
+ * #10). Read from the `apinj-totp:<name>` entry's comment, ATTRIBUTES ONLY (no
+ * `-g`, no `-w`):
+ *
+ *   -j 'https://account.example.net'                                  → origin
+ *   -j 'https://account.example.net fill=https://verify.example.org'  → origin + fill[]
+ *
+ * The bare origin is where the seed was enrolled (`save_totp` writes the tab's
+ * origin there): that page already showed the seed, so typing a code back into
+ * it exposes nothing new. `fill=` is a comma-separated list a human adds by
+ * hand. Both are set at storage time, never by a caller at fill time, and an
+ * entry with neither keeps the old behaviour: the credential's origin only.
+ * Origins that do not normalise (http to a non-loopback host, junk) are dropped.
+ */
+export function keychainTotpEntry(name: string, io: TotpIo = {}): { origin: string; fill: string[] } | null {
+  const attrs = securityRun(["find-generic-password", "-s", totpSvc(name), ...kcArgs(io)], io.run);
+  if (attrs === null) return null;
+  const { origin, flags } = parseComment(attrs);
+  const fill = (flags.fill ?? "").split(",").map((o) => normalizeSaveOrigin(o)).filter((o): o is string => !!o);
+  return { origin: normalizeSaveOrigin(origin) ?? "", fill };
+}
+
+export interface NewTotpSeed { name: string; account: string; origin: string; seed: string; fill?: string[] }
+
+/** Base32 alphabet, 16 to 128 chars: what `normalizeTotpSeed` produces. */
+const STORABLE_SEED = /^[A-Z2-7]{16,128}$/;
+
+/**
+ * Writes `apinj-totp:<name>` over `security -i` (stdin), like `keychainStore`:
+ * the seed never lands on argv. There is no replace path on purpose. Overwriting
+ * a working seed locks the human out of the account, so an existing entry is
+ * refused upstream (`save_totp` → `exists`) and removed only by hand.
+ */
+export function keychainStoreTotp(e: NewTotpSeed, io: TotpIo = {}): void {
+  if (!STORABLE_SEED.test(e.seed) || !isStorableUsername(e.account)) {
+    throw new CdpError("vault_error", "value cannot be written safely");
+  }
+  const comment = [e.origin, ...(e.fill?.length ? [`fill=${e.fill.join(",")}`] : [])].join(" ");
+  const line = [
+    "add-generic-password",
+    "-s", securityQuote(totpSvc(e.name)),
+    "-a", securityQuote(e.account),
+    "-j", securityQuote(comment),
+    "-w", securityQuote(e.seed),
+    ...(io.keychain ? [securityQuote(io.keychain)] : []),
+  ].join(" ") + "\n";
+  try {
+    (io.runStdin ?? realRunStdin)(line);
+  } catch {
+    throw new CdpError("vault_error", "keychain write failed");
+  }
 }

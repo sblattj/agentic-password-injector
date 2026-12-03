@@ -67,8 +67,8 @@ The origin binding stays mandatory and keeps its current meaning:
 ```bash
 security add-generic-password \
   -s 'apinj:ssn-full' -a "$USER" \
-  -w '123456789' \
-  -j 'https://forms.example.com'
+  -j 'https://forms.example.com' \
+  -w
 ```
 
 Two new pieces of entry metadata are needed. The comment attribute (`icmt`) is already parsed by

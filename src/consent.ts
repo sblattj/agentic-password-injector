@@ -141,7 +141,7 @@ export function buildSecretDialogScript(boundOrigin: string, secretName?: string
  * `safeSecretName`. `what` is a fixed vocabulary chosen by the server, never
  * caller text.
  */
-export type PromptKind = "passkey_register" | "passkey_login" | "sms_code" | "email_code";
+export type PromptKind = "passkey_register" | "passkey_login" | "sms_code" | "email_code" | "totp_save";
 
 export function buildKindDialogScript(kind: PromptKind, boundOrigin: string, entryName?: string): string {
   const esc = (s: string) => s.replace(/[\\"]/g, "\\$&");
@@ -152,6 +152,7 @@ export function buildKindDialogScript(kind: PromptKind, boundOrigin: string, ent
     kind === "passkey_register" ? `Create an agent passkey for ${host}${entry}?` :
     kind === "passkey_login" ? `Sign in to ${host} with the agent passkey${entry}?` :
     kind === "sms_code" ? `Type the newest text-message code into ${host}?` :
+    kind === "totp_save" ? `Save the authenticator key shown on ${host} as an agent TOTP seed${entry}?` :
     `Type the newest email code into ${host}?`;
   return `display dialog "${text}" buttons {"Deny","Allow"} default button "Deny" with title "agentic-password-injector" giving up after ${consentTimeoutS()}`;
 }

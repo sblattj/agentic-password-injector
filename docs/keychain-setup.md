@@ -58,15 +58,16 @@ Store the origin in the generic-password **comment** attribute with `-j`:
 security add-generic-password \
   -s 'apinj:mybank' \
   -a 'alice@example.com' \
-  -w 'the-password' \
-  -j 'https://auth.mybank.com'
+  -j 'https://auth.mybank.com' \
+  -w
 ```
 
 - `-s` — service name, always `apinj:<name>`. `<name>` is what you pass as the
   tool's `name` argument.
 - `-a` — the username to be typed into the login form.
-- `-w` — the password. Omit the value to be prompted instead of putting the
-  secret in your shell history.
+- `-w`: the password. Give it **no value, and last**: `security` then prompts
+  for it, so it never appears in `ps` output or your shell history. A value
+  after `-w` is visible to every local user while the command runs.
 - `-j` — **the bound origin.** Scheme + host (+ port only if non-default). Use the
   origin of the page that shows the login form, which is not always the origin of
   the main site: many providers log you in on a dedicated host such as
@@ -90,7 +91,7 @@ quickest way to see which entries still need one.
 
 ```sh
 security add-generic-password -U -s 'apinj:mybank' -a 'alice@example.com' \
-  -w 'the-password' -j 'https://auth.mybank.com'
+  -j 'https://auth.mybank.com' -w
 ```
 
 ...or delete and re-add:
@@ -102,15 +103,79 @@ security delete-generic-password -s 'apinj:mybank'
 ## TOTP seeds
 
 A time-based one-time-code seed is a separate entry under the `apinj-totp:`
-prefix, keyed by the same `<name>`:
+prefix, keyed by the same `<name>`. While enrolling, let the agent store it
+with `save_totp` (below): it reads the key straight from the page, so it never
+passes through the model. To store one by hand, keep the seed off every command
+line: any local user can read another process's arguments with `ps`, and a
+typed `-w 'SEED'` also lands in your shell history. Read it with a hidden
+prompt and feed it to `security -i` on stdin (`read` and `printf` are shell
+builtins, so the seed is never an argument of any process):
 
 ```sh
-security add-generic-password -s 'apinj-totp:mybank' -a 'alice@example.com' -w 'JBSWY3DPEHPK3PXP'
+read -rs 'SEED?TOTP seed: '; echo          # zsh; in bash: read -rsp 'TOTP seed: ' SEED; echo
+printf 'add-generic-password -s "apinj-totp:mybank" -a "alice@example.com" -j "https://account.mybank.com" -w "%s"\n' "$SEED" | security -i
+unset SEED
 ```
 
-The seed is base32, as printed next to the enrolment QR code. It is read only
-inside `fill_totp`, used to compute the current code, and neither the seed nor
-the generated code is ever returned to the caller.
+The seed is base32, as printed next to the enrolment QR code (spaces and
+lower case are fine for `save_totp`; strip them for the command above). It is
+read only inside `fill_totp` and `save_totp`, used to compute the current code,
+and neither the seed nor any generated code is ever returned to the caller.
+
+### Where the code may be typed
+
+`fill_totp` types into the tab only when its origin matches one of:
+
+1. the origin of the credential (`apinj:<name>` or the browser login), as for
+   every other tool;
+2. the bare origin in the `apinj-totp:<name>` entry's comment (`-j`): where
+   the seed was enrolled. `save_totp` writes the enrolment page's origin
+   there, and that page already showed the seed;
+3. any origin in a `fill=` flag on the same comment, comma-separated, which you
+   add by hand:
+
+```sh
+-j 'https://account.mybank.com fill=https://verify.mybank.com,https://id.mybank.com'
+```
+
+Cases 2 and 3 are a **mapped** fill. They exist for enrolment confirm boxes
+that sit on a different origin than the login. A mapped fill shows the mapped
+origin in the consent dialog, writes one line to the server's stderr naming the
+entry, the mapped origin and the credential's origin (never the seed or the
+code), and returns `{filled: true, mappedOrigin}`. The mapping is read from the
+stored entry only; `fill_totp` takes no origin argument, so a caller cannot
+point a live code at a page of its choosing. An entry with no comment keeps the
+old behaviour: the credential's origin only.
+
+### `save_totp`
+
+```text
+save_totp({ tabId, name, origin, account?, selector?, confirm? })
+```
+
+- The tab must be on `origin` (the enrolment page), behind the same origin gate,
+  consent (`APINJ_CONFIRM`) and per-keystroke guard as the fill tools.
+- The seed is read from the element at `selector`, inside the server: an
+  `otpauth://` link, an input or element holding only the key, or a QR image
+  (decoded by the browser's `BarcodeDetector`; when that is missing or hangs
+  the result is `qr_unsupported`, so point at the "can't scan? enter this key"
+  text instead). With no selector, the page's single `otpauth://` link is used.
+  There is no seed argument: a value in a tool argument is already in the
+  transcript.
+- An `otpauth://` URI asking for SHA-256/512, 8 digits or a period other than
+  30 s is refused as `seed_unsupported`; `fill_totp` could not make its codes.
+- An existing `apinj-totp:<name>` is refused (`exists`). There is no replace:
+  overwriting a working seed locks you out. Delete it by hand first.
+- The seed is written over `security -i` on stdin, read back, and used once to
+  compute a code. With `confirm: true` that first code is typed into the
+  one-time-code field on the same tab; when the confirm box is on another
+  origin, call `fill_totp` there (a mapped fill, see above).
+- Returns only `{saved, name, origin, account, verified, confirmTyped?,
+  confirmReason?}` or `{saved: false, reason}`. Never the seed, its length, a
+  mask of it, or a code. Reasons: `invalid_name`, `invalid_origin`,
+  `invalid_account`, `exists`, `origin_mismatch`, `user_denied`,
+  `no_seed_field`, `no_seed`, `seed_unsupported`, `qr_unsupported`,
+  `verify_failed`, `vault_locked`, `vault_error`, `tab_unavailable`.
 
 ## Helium, Vivaldi and Arc credentials
 

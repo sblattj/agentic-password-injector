@@ -17,7 +17,11 @@ export interface GateDeps {
   getLoaderId: (send: Send) => Promise<string>;
 }
 
-export type FillResult = { filled: boolean; submitted?: boolean; submitVia?: "click" | "requestSubmit"; reason?: string; hint?: string };
+export type FillResult = {
+  filled: boolean; submitted?: boolean; submitVia?: "click" | "requestSubmit"; reason?: string; hint?: string;
+  /** `fill_totp` only: set when the code went to a STORED mapped origin, not the credential's (issue #10). */
+  mappedOrigin?: string;
+};
 
 export const fail = (reason: string): FillResult => ({ filled: false, reason });
 
@@ -45,7 +49,7 @@ export const PASSTHROUGH_REASONS = new Set(["focus_lost", "input_dropped", "navi
  * A consent callback answers with an outcome, or a plain boolean (auto-approve
  * returns `true`; test doubles return either). Only `allow` / `true` proceeds.
  */
-export type Consent = () => Promise<boolean | ConsentOutcome>;
+export type Consent = (boundOrigin: string) => Promise<boolean | ConsentOutcome>;
 
 function outcomeOf(v: boolean | ConsentOutcome): ConsentOutcome {
   if (v === true) return "allow";
@@ -65,10 +69,15 @@ function outcomeOf(v: boolean | ConsentOutcome): ConsentOutcome {
 export async function gatedOnOrigin(
   d: GateDeps,
   tabId: string,
-  savedOrigin: string,
+  savedOrigin: string | readonly string[],
   consent: Consent,
-  run: (send: Send, guard: Guard) => Promise<FillResult>,
+  run: (send: Send, guard: Guard, boundOrigin: string) => Promise<FillResult>,
 ): Promise<FillResult> {
+  // A LIST of origins is only ever the credential's own origin plus a mapping
+  // the human STORED with the entry (`fill_totp`, issue #10). Whichever one the
+  // live tab matches becomes THE binding for the rest of the call: consent names
+  // it, `decideGate` checks it, and `guard` re-checks it before every keystroke.
+  const allowed = (typeof savedOrigin === "string" ? [savedOrigin] : [...savedOrigin]).filter(Boolean);
   let target: { wsUrl: string };
   try { target = await d.resolveTarget(tabId); } catch (e) {
     // An endpoint refusal says WHY (wrong name, read-only browser, bad config);
@@ -87,7 +96,8 @@ export async function gatedOnOrigin(
       } catch { return fail("tab_unavailable"); }
 
       // Pre-consent short-circuit: never prompt about a tab we would refuse anyway.
-      if (!originMatches(tabOrigin, savedOrigin)) return fail("origin_mismatch");
+      const bound = allowed.find((o) => originMatches(tabOrigin, o));
+      if (!bound) return fail("origin_mismatch");
       // Fail closed: with no loaderId there is no way to prove the document did
       // not change under the dialog, so the fill is unverifiable, not "fine".
       if (!loaderId) return fail("tab_unavailable");
@@ -107,7 +117,7 @@ export async function gatedOnOrigin(
           liveOrigin = await d.getOrigin(send);
           liveLoader = await d.getLoaderId(send);
         } catch { throw new GateAbort("tab_unavailable"); }
-        if (liveOrigin !== tabOrigin || !originMatches(liveOrigin, savedOrigin)) {
+        if (liveOrigin !== tabOrigin || !originMatches(liveOrigin, bound)) {
           throw new GateAbort("navigated_during_consent");
         }
         if (!liveLoader || liveLoader !== loaderId) {
@@ -115,10 +125,10 @@ export async function gatedOnOrigin(
         }
       };
 
-      const outcome = outcomeOf(await consent());
+      const outcome = outcomeOf(await consent(bound));
       // A late Allow after the caller went away is dropped, not typed (issue #1).
       if (outcome === "cancelled" || requestCancelled()) return fail("request_cancelled");
-      const g = decideGate({ tabOrigin, savedOrigin, allow: outcome === "allow" });
+      const g = decideGate({ tabOrigin, savedOrigin: bound, allow: outcome === "allow" });
       if (!g.ok) return fail(g.reason === "user_denied" && outcome === "timeout" ? "consent_timeout" : g.reason);
 
       // The dialog was open for up to APINJ_CONSENT_TIMEOUT_S seconds. Nothing below may assume the
@@ -126,7 +136,7 @@ export async function gatedOnOrigin(
       // ones inside `run`.
       try { await guard(); } catch (e) { return fail((e as GateAbort).reason); }
 
-      return await run(send, guard);
+      return await run(send, guard, bound);
     });
   } catch (e) {
     // Nothing past the gate should throw, but a socket death mid-flight must not

@@ -2,7 +2,7 @@
 
 **A self-hosted version of 1Password's Secure Agentic Autofill / Infisical's Agent Vault — built on the password store your browser already has, the macOS Keychain, and a CDP connection. No subscription, no credential migration, and the model never sees the secret.**
 
-It is an [MCP](https://modelcontextprotocol.io) server with ten tools. When your agent hits a login wall, it calls `login({tabId, domain})`; the credential is read from a local vault and typed straight into the page's DOM inside *this* process. The only thing that crosses back into the model's context is `{filled: true}`.
+It is an [MCP](https://modelcontextprotocol.io) server with eleven tools. When your agent hits a login wall, it calls `login({tabId, domain})`; the credential is read from a local vault and typed straight into the page's DOM inside *this* process. The only thing that crosses back into the model's context is `{filled: true}`.
 
 ---
 
@@ -114,9 +114,9 @@ With `CDP_ENDPOINTS` set, a `tabId` of `endpoint:<name>/<targetId>` reaches anot
 
 ## Non-goals and honest limitations
 
-- **Not a password manager.** It reads existing vaults and can add a Keychain login or an agent passkey. No edit, generate, or delete.
+- **Not a password manager.** It reads existing vaults and can add a Keychain login, a TOTP seed or an agent passkey. No edit, generate, or delete.
 - **It does not make banking hands-free.** Every fill is gated behind a human clicking Allow, per use. This makes agent-assisted login *possible with you approving each step*, not autonomous. If that's what you wanted, this is the wrong tool.
-- **SMS and email codes are bound to the site, not to the message.** `fill_sms_code` checks the tab against your saved credential, but it cannot prove the code was meant for that site: a code from another service that arrives during the wait is typed in. Pass `since` right before you click "Send code" to keep the window short. Authenticator-app TOTP works only if you store the seed yourself.
+- **SMS and email codes are bound to the site, not to the message.** `fill_sms_code` checks the tab against your saved credential, but it cannot prove the code was meant for that site: a code from another service that arrives during the wait is typed in. Pass `since` right before you click "Send code" to keep the window short. Authenticator-app TOTP needs the seed in the Keychain: `save_totp` stores it while you enrol, or store it by hand.
 - **`fill_sms_code` needs Full Disk Access** for the app running the server (System Settings > Privacy & Security > Full Disk Access, enable your terminal or the Claude app). Without it the tool returns `messages_access_denied` with a fixed `hint` (set `APINJ_FDA_HINT` to name your own launcher or grant script); it never asks for sudo. macOS charges the access to the process that launched the server (for a launchd job, the job's program), so under launchd prefer a small dedicated launcher binary as the job's program and grant only that, rather than a shared `node`/`bun`/`uv`. At startup the server logs `messages db: readable|denied|error` to stderr, so a grant can be checked in its own log (`APINJ_MESSAGES_PROBE=0` turns that off).
 - **`fill_email_code` is Gmail only for now** and needs `APINJ_GMAIL_TOKEN_FILE` pointing at an `authorized_user` OAuth token file with the `gmail.readonly` scope (the shape Google's workspace MCP servers write). To watch several inboxes, join their token files with the path delimiter (`:` on macOS and Linux), e.g. `APINJ_GMAIL_TOKEN_FILE=~/tokens/work.json:~/tokens/personal.json`: every inbox is read and merged newest first, and an inbox whose token fails is skipped while the others still answer. Tokens are refreshed in memory only, one per file. Without any usable file the tool returns `email_source_unavailable`. The source is pluggable (`CodeSource`, `src/codes/types.ts`).
 - **Passkey ceremonies need a visible tab.** Chromium refuses WebAuthn in a tab that is not visible (a background tab, a minimised window) with "page does not have focus", so the tools return `tab_not_visible` instead of trying. Agent passkeys are separate credentials the agent owns; they are not your synced passkeys and they do not sync anywhere.
@@ -128,16 +128,17 @@ With `CDP_ENDPOINTS` set, a `tabId` of `endpoint:<name>/<targetId>` reaches anot
 
 ---
 
-## The ten tools
+## The eleven tools
 
 | Tool | Arguments | Returns |
 | --- | --- | --- |
 | `list_credentials` | `domain` (required), `name?` | `{ credentials: [{ origin, username, backend, has_totp }], reason? }` |
 | `fill_credential` | `tabId`, `domain`, `field: "username" \| "password"` (required), `name?`, `events?` | `{ filled, reason? }` |
 | `login` | `tabId`, `domain` (required), `name?`, `submit?: boolean`, `events?` | `{ filled, submitted, submitVia?, reason? }` |
-| `fill_totp` | `tabId`, `domain` (required), `name?`, `selector?` | `{ filled, reason? }` |
+| `fill_totp` | `tabId`, `domain` (required), `name?`, `selector?` | `{ filled, mappedOrigin?, reason? }` |
 | `fill_secret` | `tabId`, `name` (required), `selector?`, `format?`, `events?` | `{ filled, reason? }` |
 | `save_credential` | `name`, `origin`, `username` (required), `replace?` | `{ saved, name, origin, username, backend }` or `{ saved: false, reason }` |
+| `save_totp` | `tabId`, `name`, `origin` (required), `account?`, `selector?`, `confirm?` | `{ saved, name, origin, account, verified, confirmTyped?, confirmReason? }` or `{ saved: false, reason }` |
 | `passkey_register` | `tabId`, `name`, `origin` (required), `selector?`, `timeoutMs?`, `replace?` | `{ saved, name, origin, rpId }` or `{ saved: false, reason }` |
 | `passkey_login` | `tabId`, `name` (required), `selector?`, `timeoutMs?` | `{ used, reason? }` |
 | `fill_sms_code` | `tabId`, `domain` (required), `name?`, `selector?`, `since?`, `timeoutMs?`, `events?` | `{ filled, reason? }` |
@@ -147,7 +148,8 @@ With `CDP_ENDPOINTS` set, a `tabId` of `endpoint:<name>/<targetId>` reaches anot
 - `domain` is the domain of the *saved credential* (`github.com`), and must be a registrable domain.
 - `name` selects a specific credential when several share a domain: a Helium, Vivaldi or Arc row whose username is `name`, or the Keychain entry stored under `apinj:<name>`. A supplied `name` that matches nothing is a miss, never a substitution — returning a different account would show the wrong username in the dialog.
 - `login` is one origin check and **one** dialog for username + password (+ optional submit). `fill_credential` exists for identifier-first flows (Google, Microsoft) where the password field isn't on the page yet.
-- `fill_totp` reads the seed, computes the code, types it, and drops both. Neither is ever returned.
+- `fill_totp` reads the seed, computes the code, types it, and drops both. Neither is ever returned. The tab must match the credential's origin, or a **mapped** origin stored on the `apinj-totp:<name>` entry: the origin the seed was enrolled on, plus any `fill=` origins you add by hand. That is for enrolment confirm boxes on another origin than the login. A mapped fill names the mapped origin in the consent dialog, logs one stderr line (entry, mapped origin, credential origin; never the seed or the code) and returns `mappedOrigin`. The mapping is never a call argument. See `docs/keychain-setup.md`.
+- `save_totp` stores an authenticator seed while you enrol, without the seed passing through the model: it reads the key from the element at `selector` inside the server (an `otpauth://` link, an element or input holding only the key, or a QR image via the browser's `BarcodeDetector`), or the page's one `otpauth://` link. There is no seed argument. The tab must be on `origin`. It refuses an existing seed, writes `apinj-totp:<name>` over `security -i` stdin with `origin` as the enrolment origin, reads it back and computes one code to prove it works; with `confirm: true` it types that first code into the one-time-code field on the same tab. It returns metadata only: never the seed, a mask of it, or a code.
 - `fill_secret` types a **named non-credential secret** — an SSN, a freeze PIN, a date of birth, an account number. It takes no `domain`: the Keychain entry `apinj:<name>` *is* the lookup key, and its stored origin is the binding. See [named secrets](#9-named-secrets-are-a-narrower-capability-not-a-selector-api) below and `docs/keychain-setup.md`.
 - `save_credential` adds a Keychain login without the model ever seeing the password. The caller names the entry, the site and the username; a native macOS dialog with a **hidden** answer field asks the human to type or paste the password, and the value goes straight from that dialog to `security -i` over stdin (never argv, never a return value). The dialog **always** appears, whatever `APINJ_CONFIRM` says, because only a human can supply the secret. The entry is `apinj:<name>` bound to the normalised origin, so `login({ domain, name })` finds it afterwards. See `docs/keychain-setup.md`.
 - `passkey_register` arms a virtual authenticator on the tab, clicks `selector` (the site's "Create a passkey" button) as a user gesture, waits up to `timeoutMs` (default 20 s, max 25 s) for the site to create the credential, then saves it as `apinj-passkey:<name>` bound to `origin`. Without `selector`, the agent clicks the button itself while the call waits. `passkey_login` does the same for sign-in with the saved credential and writes back the new sign count. The tab must be visible.
@@ -162,6 +164,8 @@ Common `reason` codes: `origin_mismatch`, `user_denied`, `consent_timeout` (the 
 `passkey_register` / `passkey_login` add: `invalid_name`, `invalid_origin`, `bad_name`, `name_required`, `exists`, `tab_not_visible`, `no_trigger`, `timeout` (a credential for a foreign rpId is never saved or used); `passkey_login` can return `{ used: true, reason: "sign_count_not_saved" }` when sign-in worked but the new count could not be written back.
 
 `fill_sms_code` / `fill_email_code` add: `no_code` (nothing arrived in time), `messages_access_denied`, `email_source_unavailable`, `email_source_error`, `source_error`.
+
+`save_totp` returns: `invalid_name`, `invalid_origin`, `invalid_account`, `exists` (delete the old seed by hand; there is no replace), `origin_mismatch`, `user_denied`, `no_seed_field`, `no_seed` (point `selector` at the element holding only the key), `seed_unsupported` (an `otpauth://` URI with SHA-256/512, 8 digits or a non-30 s period), `qr_unsupported`, `verify_failed`, `vault_locked`, `vault_error`, `tab_unavailable`. A `confirm` that could not type reports `confirmTyped: false` with `confirmReason` (`no_otp_field`, `navigated_during_consent`, `confirm_failed`); the seed is saved either way.
 
 `save_credential` returns: `invalid_name`, `invalid_origin`, `invalid_username` (refused before any dialog), `exists` (pass `replace: true` to overwrite), `user_cancelled` (Cancel, timeout, or an empty answer), `password_unsupported`, `vault_locked`, `vault_error`.
 
@@ -244,16 +248,18 @@ The first fill will make macOS prompt for Keychain access (for the `Helium Stora
 security add-generic-password \
   -s 'apinj:mybank' \
   -a 'alice@example.com' \
-  -w 'the-password' \
-  -j 'https://auth.mybank.com'
+  -j 'https://auth.mybank.com' \
+  -w
 ```
 
-`-s` is always `apinj:<name>`, and `<name>` is what you pass as the tool's `name`. Use the origin of the page that *shows the login form* — often a dedicated host like `https://auth.mybank.com`, not the main site. Omit `-w`'s value to be prompted instead of putting the secret in your shell history.
+`-s` is always `apinj:<name>`, and `<name>` is what you pass as the tool's `name`. Use the origin of the page that *shows the login form*, often a dedicated host like `https://auth.mybank.com`, not the main site. `-w` comes last with no value, so `security` prompts for the password: a value on the command line is readable by any local user through `ps` and lands in your shell history.
 
-A TOTP seed is a separate entry under `apinj-totp:<name>`:
+A TOTP seed is a separate entry under `apinj-totp:<name>`. While enrolling, `save_totp` stores it straight from the page. By hand, keep it off the command line: read it with a hidden prompt and feed it to `security -i` on stdin (`read` and `printf` are shell builtins, so no process ever has the seed as an argument):
 
 ```sh
-security add-generic-password -s 'apinj-totp:mybank' -a 'alice@example.com' -w 'JBSWY3DPEHPK3PXP'
+read -rs 'SEED?TOTP seed: '; echo          # zsh; in bash: read -rsp 'TOTP seed: ' SEED; echo
+printf 'add-generic-password -s "apinj-totp:mybank" -a "alice@example.com" -j "https://account.mybank.com" -w "%s"\n' "$SEED" | security -i
+unset SEED
 ```
 
 Full details, verification commands, and how to fix an entry that's missing its origin: [`docs/keychain-setup.md`](docs/keychain-setup.md).

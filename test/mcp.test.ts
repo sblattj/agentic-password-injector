@@ -11,7 +11,7 @@
 import { expect, test } from "bun:test";
 import { MANIFEST, TOOLS, fillCredential, fillSecret, fillTotp, listCredentials, login } from "../src/tools.ts";
 
-const EXPECTED = ["list_credentials", "fill_credential", "login", "fill_totp", "fill_secret", "save_credential",
+const EXPECTED = ["list_credentials", "fill_credential", "login", "fill_totp", "fill_secret", "save_credential", "save_totp",
   "passkey_register", "passkey_login", "fill_sms_code", "fill_email_code"];
 
 /**
@@ -35,6 +35,9 @@ const CONTRACT: Record<string, { required: string[]; optional: string[] }> = {
   // saveCredential reads: name, origin, username, replace. No tabId: it never
   // touches a browser, and the password comes from the dialog, never from args.
   save_credential: { required: ["name", "origin", "username"], optional: ["replace"] },
+  // saveTotp reads: tabId, name, origin, account, selector, confirm. No seed:
+  // the seed comes from the page, never from args.
+  save_totp: { required: ["tabId", "name", "origin"], optional: ["account", "selector", "confirm"] },
   // passkeyRegister reads: tabId, name, origin, selector, timeoutMs, replace
   passkey_register: { required: ["tabId", "name", "origin"], optional: ["selector", "timeoutMs", "replace"] },
   // passkeyLogin reads: tabId, name, selector, timeoutMs (the binding is the stored origin)
