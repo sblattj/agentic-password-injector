@@ -18,7 +18,7 @@ export interface GateDeps {
 }
 
 export type FillResult = {
-  filled: boolean; submitted?: boolean; submitVia?: "click" | "requestSubmit"; reason?: string; hint?: string;
+  filled: boolean; submitted?: boolean; submitVia?: "click" | "trustedClick" | "requestSubmit"; reason?: string; hint?: string;
   /** `fill_totp` only: set when the code went to a STORED mapped origin, not the credential's (issue #10). */
   mappedOrigin?: string;
 };

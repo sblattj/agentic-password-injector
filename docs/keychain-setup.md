@@ -138,6 +138,16 @@ and neither the seed nor any generated code is ever returned to the caller.
 -j 'https://account.mybank.com fill=https://verify.mybank.com,https://id.mybank.com'
 ```
 
+To map an entry that already exists (for example one stored by hand before
+`save_totp` existed), rewrite its comment with `-U` and **no** `-w`: the stored
+seed is kept and only the comment changes, so the seed never leaves the
+Keychain:
+
+```sh
+security add-generic-password -U -s 'apinj-totp:mybank' -a 'alice@example.com' \
+  -j 'https://account.mybank.com fill=https://preferences.mybank.com' </dev/null
+```
+
 Cases 2 and 3 are a **mapped** fill. They exist for enrolment confirm boxes
 that sit on a different origin than the login. A mapped fill shows the mapped
 origin in the consent dialog, writes one line to the server's stderr naming the
