@@ -30,10 +30,12 @@ const SUBMIT_POLL_MS = 500;
 //  - FORM: `p.form` as before; for a shadow-root box, the nearest <form> among
 //    its composed ancestors (parentNode, then a shadow root's host).
 //  - BUTTON: the form's button as before (and, failing that, a submit button
-//    inside the form's own components); for a shadow-root box with no form, the
-//    nearest root outward from the box that holds a submit button, then a plain
-//    button in the box's own component roots (never a bare first button on the
-//    page). A light-DOM box with no form still finds nothing, as before.
+//    inside the form's own components, a sign-in-labelled one first so a
+//    show-password toggle that is itself a submit button never wins); for a
+//    shadow-root box with no form, the nearest root outward from the box that
+//    holds a labelled submit button, then any submit button, then a plain button
+//    in the box's own component roots, then a labelled button (never a bare first
+//    button on the page). A light-DOM box with no form still finds nothing.
 // Every step that holds a name is a `const` inside one inline IIFE, never a
 // page global, so the page cannot redefine the lookup (same rule as PIERCE_FN).
 const DEEP_FIND =
@@ -49,9 +51,10 @@ const FORM_OF =
   `let f=p?p.form:null;if(p&&!f&&sh){let n=p;while(n){if(n.tagName==='FORM'){f=n;break}n=n.parentNode||n.host||null}}`;
 const SUBMIT_SEL = `'[type=submit],button[type=submit],button'`;
 const BUTTON_OF =
-  `let b=null;if(f){b=f.querySelector(${SUBMIT_SEL});if(!b&&sh)b=dq(f,'button[type=submit],input[type=submit]')||dq(f,'button')}` +
+  `let b=null;if(f){b=f.querySelector(${SUBMIT_SEL});if(!b&&sh)b=dqa(f,'button[type=submit],input[type=submit]',lbl)||dq(f,'button[type=submit],input[type=submit]')||dqa(f,'button,[role=button]',lbl)}` +
   `else if(sh){let r=p.getRootNode();const rs=[];while(r){rs.push(r);r=r.host?r.host.getRootNode():null}` +
-  `for(const x of rs){b=dq(x,'button[type=submit],input[type=submit]');if(b)break}` +
+  `for(const x of rs){b=dqa(x,'button[type=submit],input[type=submit]',lbl);if(b)break}`+
+  `if(!b)for(const x of rs){b=dq(x,'button[type=submit],input[type=submit]');if(b)break}` +
   `if(!b)for(const x of rs){if(x===document)break;b=dq(x,'button');if(b)break}` +
   `if(!b)for(const x of rs){b=dqa(x,'button,[role=button]',lbl);if(b)break}}`;
 const LOOKUP = DEEP_FIND + PW + FORM_OF + BUTTON_OF;

@@ -9,12 +9,21 @@
   untrusted event) never reaches `.value`, so Sign in spins with no request.
 
   ?btn=light   Sign in is a type=button inside a light-DOM <form> (default)
+  &proxy=0     (atlas only) no light submit button, so the shadow lookup runs
+  &eye=1       (atlas only) the toggle sits ONE root deep, ahead of Sign in
   ?btn=shadow  no <form>; Sign in is a <button> inside an <x-button> shadow root
+  ?btn=atlas   the shape seen on a design-system sign-in page: BOTH inputs in
+               their own open roots (both id="input"), a show-password toggle
+               that is a type=submit button two roots deep, a light-DOM <form>
+               holding a hidden light submit button, and the visible Sign in a
+               shadow type=submit button one root deep that relays to it. The
+               page counts a click on the toggle as a failure.
 -->
 <div id="host"></div>
 <div id="state">idle</div>
 <script>
 const MODE = new URLSearchParams(location.search).get('btn') || 'light';
+const PROXY = new URLSearchParams(location.search).get('proxy') !== '0';
 
 class XPassword extends HTMLElement {
   constructor() {
@@ -37,11 +46,56 @@ class XButton extends HTMLElement {
     r.querySelector('button').addEventListener('click', () => signIn());
   }
 }
+// Atlas-like components: the value is committed only from a trusted edit + change.
+class XInput extends HTMLElement {
+  constructor() {
+    super();
+    this._value = ''; this._edited = false;
+    const r = this.attachShadow({ mode: 'open' });
+    const kind = this.getAttribute('kind') || 'text';
+    const eye1 = new URLSearchParams(location.search).get('eye') === '1';
+    r.innerHTML = `<input id="input" type="${kind}">` + (kind !== 'password' ? '' : eye1
+      ? '<button type="submit" aria-label="Show password" id="eye1">o</button>' : '<x-eye></x-eye>');
+    const e1 = r.querySelector('#eye1');
+    if (e1) e1.addEventListener('click', (e) => { e.preventDefault(); fetch('/eye', { method: 'POST', keepalive: true }); });
+    const i = r.querySelector('input');
+    i.addEventListener('input', (e) => { if (e.isTrusted) this._edited = true; });
+    i.addEventListener('change', (e) => { if (e.isTrusted && this._edited) this._value = i.value; });
+  }
+  get value() { return this._value; }
+}
+class XEye extends HTMLElement {
+  constructor() {
+    super();
+    const r = this.attachShadow({ mode: 'open' });
+    r.innerHTML = '<button type="submit" aria-label="Show password">o</button>';
+    r.querySelector('button').addEventListener('click', (e) => { e.preventDefault(); fetch('/eye', { method: 'POST', keepalive: true }); });
+  }
+}
+class XSubmit extends HTMLElement {
+  constructor() {
+    super();
+    const r = this.attachShadow({ mode: 'open' });
+    r.innerHTML = '<button type="submit">Sign in</button>';
+    r.querySelector('button').addEventListener('click', () => {
+      const f = this.closest('form');
+      const proxy = f.querySelector('button[type=submit]');
+      if (proxy) f.requestSubmit(proxy); else f.requestSubmit();
+    });
+  }
+}
 customElements.define('x-password', XPassword);
 customElements.define('x-button', XButton);
+customElements.define('x-input', XInput);
+customElements.define('x-eye', XEye);
+customElements.define('x-submit', XSubmit);
 
 const host = document.getElementById('host');
-if (MODE === 'shadow') {
+if (MODE === 'atlas') {
+  host.innerHTML = '<form id="f"><x-input id="user" kind="text"></x-input><x-input id="pw" kind="password"></x-input>' +
+    (PROXY ? '<button type="submit" id="proxy" style="display:none">Sign in</button>' : '') + '<x-submit id="signin"></x-submit></form>';
+  document.getElementById('f').addEventListener('submit', (e) => { e.preventDefault(); signIn(); });
+} else if (MODE === 'shadow') {
   host.innerHTML = '<input id="user" type="email" autocomplete="username"><x-password id="pw"></x-password><x-button id="signin"></x-button>';
 } else {
   host.innerHTML = '<form id="f" onsubmit="return false"><input id="user" type="email" autocomplete="username">' +

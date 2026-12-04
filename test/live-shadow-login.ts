@@ -35,12 +35,14 @@ function findBrowser(): string {
 }
 
 const requests: { u: string; len: number; match: boolean }[] = [];
+let eyeClicks = 0;
 const html = readFileSync(join(import.meta.dir, "fixtures/shadow-login.html"), "utf8");
 const server = Bun.serve({
   port: 0,
   hostname: "127.0.0.1",
   async fetch(req) {
     const url = new URL(req.url);
+ if (url.pathname === "/eye") { eyeClicks++; return new Response("ok"); }
     if (url.pathname === "/login" && req.method === "POST") { requests.push(await req.json()); return new Response("ok"); }
     return new Response(html, { headers: { "content-type": "text/html" } });
   },
@@ -92,9 +94,10 @@ const deps = {
 } as any;
 
 try {
-  for (const mode of ["light", "shadow"]) {
+  for (const mode of ["light", "shadow", "atlas", "atlas&proxy=0", "atlas&proxy=0&eye=1"]) {
     const tab = await openTab(mode);
     const before = requests.length;
+    const eyesBefore = eyeClicks;
     const res: any = await login({ tabId: tab.id, domain: "example.test", submit: true }, deps);
     let state = "";
     for (let i = 0; i < 30 && requests.length === before; i++) await Bun.sleep(100);
@@ -106,6 +109,8 @@ try {
     check(`login[${mode}]: page sent its sign-in request`, got.length === 1, `path=${state} requests=${got.length}`);
     check(`login[${mode}]: request carried the username and the exact password`,
       got.length === 1 && got[0].u === USERNAME && got[0].match === true && got[0].len === SENTINEL.length, JSON.stringify(got[0] ?? null));
+    if (mode.startsWith("atlas")) check(`login[${mode}]: the show-password submit toggle was never clicked`,
+      eyeClicks === eyesBefore, `eyeClicks=${eyeClicks - eyesBefore}`);
     await tab.close();
   }
 
