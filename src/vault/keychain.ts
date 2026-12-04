@@ -120,9 +120,18 @@ export async function keychainLookup(name: string, io: KeychainIo = {}): Promise
   // misconfigured entry, not an absent one, and reporting `not_found` sends the
   // user hunting for a credential they already created. Surface it as a fault.
   if (!acct) throw new CdpError("vault_error", "keychain entry is missing its account attribute");
+  const { origin, flags } = parseComment(attrs);
+  // Issue #15: a code-only entry holds a placeholder, not a password. It binds the
+  // code tools' origin gate and nothing else; its "secret" is never read.
+  if (isCodeOnly(flags)) {
+    return {
+      origin, username: acct, codeOnly: true,
+      getSecret: () => { throw new CdpError("no_password", "code-only entry has no password"); },
+    };
+  }
   // origin may be "" — the tools layer fails closed on that rather than guessing.
   return {
-    origin: parseComment(attrs).origin,
+    origin,
     username: acct,
     getSecret: () => {
       const w = securityRun(["find-generic-password", "-s", svc(name), "-w"], io.run);
@@ -440,4 +449,72 @@ export function keychainClearSiblingHosts(savedOrigin: string, io: TotpIo = {}):
   const host = listableHost(savedOrigin);
   if (!host) return false;
   return securityRun(["delete-generic-password", "-s", hostsSvc(host), ...kcArgs(io)], io.run) !== null;
+}
+
+
+// ── Code-only entries (issue #15) ────────────────────────────────────────────
+//
+// A site that signs in with an emailed or texted code has no password to save,
+// but `fill_email_code` / `fill_sms_code` gate on a saved entry's BOUND origin.
+// A code-only entry is that binding and nothing more:
+//
+//   service  apinj:<name>
+//   account  <username>
+//   comment  https://www.example.com code=only
+//   password "-"   (a placeholder: `security` needs one; it is never read)
+//
+// `keychainLookup` returns it with `codeOnly: true` and a `getSecret` that
+// throws `no_password` without touching the keychain, so `login`, the password
+// field and `fill_secret` refuse it. It is written by the `apinj-code-only` CLI,
+// never by an MCP tool: a binding the model could create would let it route the
+// user's emailed codes to any origin it chose.
+
+export const CODE_ONLY_FLAG = "code=only";
+const CODE_ONLY_PLACEHOLDER = "-";
+
+export function isCodeOnly(flags: CommentFlags): boolean {
+  return flags.code === "only";
+}
+
+/** What sits under `apinj:<name>`, ATTRIBUTES ONLY (no `-g`, no `-w`). null on a miss. */
+export function keychainCodeOnlyEntry(name: string, io: TotpIo = {}): { codeOnly: boolean; origin: string; account: string | null } | null {
+  const attrs = securityRun(["find-generic-password", "-s", svc(name), ...kcArgs(io)], io.run);
+  if (attrs === null) return null;
+  const { origin, flags } = parseComment(attrs);
+  return { codeOnly: isCodeOnly(flags), origin, account: parseAcct(attrs) };
+}
+
+export interface NewCodeOnly { name: string; origin: string; username: string }
+
+/**
+ * Writes `apinj:<name>` as a code-only entry. Refuses (`has_password`) when the
+ * name already holds a real login: that password would need a human to retype
+ * it. Replacing another code-only entry deletes it first (it holds no secret, so
+ * nothing is lost if the add then fails) so one item stays under the service.
+ */
+export function keychainStoreCodeOnly(e: NewCodeOnly, opts: { replace?: boolean } = {}, io: TotpIo = {}): void {
+  const origin = normalizeSaveOrigin(e.origin);
+  if (!origin || !isStorableUsername(e.username)) throw new CdpError("vault_error", "value cannot be written safely");
+  const prev = keychainCodeOnlyEntry(e.name, io);
+  if (prev && !prev.codeOnly) throw new CdpError("has_password", "entry holds a real login");
+  if (prev && !opts.replace) throw new CdpError("exists", "entry exists");
+  if (prev) securityRun(["delete-generic-password", "-s", svc(e.name), ...kcArgs(io)], io.run);
+  const line = [
+    "add-generic-password",
+    "-s", securityQuote(svc(e.name)),
+    "-a", securityQuote(e.username),
+    "-j", securityQuote(`${origin} ${CODE_ONLY_FLAG}`),
+    "-w", securityQuote(CODE_ONLY_PLACEHOLDER),
+    ...(io.keychain ? [securityQuote(io.keychain)] : []),
+  ].join(" ") + "\n";
+  try { (io.runStdin ?? realRunStdin)(line); }
+  catch { throw new CdpError("vault_error", "keychain write failed"); }
+}
+
+/** Removes a code-only entry. Refuses (`has_password`) a real login. True when one existed. */
+export function keychainClearCodeOnly(name: string, io: TotpIo = {}): boolean {
+  const prev = keychainCodeOnlyEntry(name, io);
+  if (!prev) return false;
+  if (!prev.codeOnly) throw new CdpError("has_password", "entry holds a real login");
+  return securityRun(["delete-generic-password", "-s", svc(name), ...kcArgs(io)], io.run) !== null;
 }

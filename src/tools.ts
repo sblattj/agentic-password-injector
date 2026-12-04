@@ -18,7 +18,7 @@ import { SECRET_FORMATS, isSecretFormat, shape, type SecretFormat } from "./secr
 import { totpCode } from "./totp.ts";
 import { resolveCredential, type Resolved } from "./vault/index.ts";
 import {
-  isStorablePassword, isStorableUsername, keychainExisting, keychainHasTotp, keychainSecret, keychainStore,
+  isCodeOnly, isStorablePassword, isStorableUsername, keychainExisting, keychainHasTotp, keychainSecret, keychainStore,
   keychainSiblingHosts, keychainTotpEntry, keychainTotpSeed, type NewCredential, type SecretEntry,
 } from "./vault/keychain.ts";
 import { siblingOrigins } from "./siblings.ts";
@@ -198,6 +198,8 @@ async function gated(
   consent?: (cred: Cred, boundOrigin: string) => Promise<boolean | ConsentOutcome>,
   /** Extra origins from a STORED mapping (fill_totp only). Never from call args. */
   alsoAllow: (cred: Cred) => string[] = () => [],
+  /** Issue #15: this fill types the PASSWORD, so a code-only entry is refused. */
+  opts: { needsPassword?: boolean } = {},
 ): Promise<FillResult> {
   const tabId = typeof args.tabId === "string" ? args.tabId : "";
   const domain = typeof args.domain === "string" ? args.domain : "";
@@ -221,6 +223,9 @@ async function gated(
   // dialog, so an unbound credential can never raise a prompt.
   const savedOrigin = savedOriginFor(cred);
   if (!savedOrigin) return fail("no_origin_binding");
+  // Issue #15: a code-only entry has no password. Refused here, beside the
+  // binding check, so a password path never connects, prompts or reads for it.
+  if (opts.needsPassword && cred.codeOnly) return fail("no_password");
 
   // Issue #12: the credential's stored sibling-host list, keyed by its SAVED
   // origin (never by `domain` or `name`, which the caller chose). Every entry is
@@ -265,6 +270,8 @@ export interface CredentialMeta {
   origin: string; username: string; backend: string; has_totp: boolean;
   /** Issue #12: the stored sibling hosts that pass the checks. Present only when there are some. */
   sibling_hosts?: string[];
+  /** Issue #15: present (true) only for a code-only entry: it fills emailed/texted codes, never a password. */
+  code_only?: true;
 }
 
 /** Metadata only — no password, no seed, no getSecret call. */
@@ -306,6 +313,7 @@ export async function listCredentials(args: unknown, d: Deps = REAL_DEPS): Promi
       backend: r.backend,
       has_totp,
       ...(sibling_hosts.length ? { sibling_hosts } : {}),
+      ...(r.cred.codeOnly ? { code_only: true as const } : {}),
     }],
   };
 }
@@ -484,7 +492,7 @@ export async function fillCredential(args: unknown, d: Deps = REAL_DEPS): Promis
       await d.typeIntoField(send, fields.pass, secret, guard, { events });
     } finally { secret = ""; }
     return { filled: true };
-  });
+  }, undefined, undefined, { needsPassword: field === "password" });
 }
 
 // ── login ────────────────────────────────────────────────────────────────────
@@ -526,7 +534,7 @@ export async function login(args: unknown, d: Deps = REAL_DEPS): Promise<FillRes
       if (r.submitVia) return { filled: true, submitted, submitVia: r.submitVia };
     }
     return { filled: true, submitted };
-  });
+  }, undefined, undefined, { needsPassword: true });
 }
 
 // ── fill_totp ────────────────────────────────────────────────────────────────
@@ -634,6 +642,9 @@ export async function fillSecret(args: unknown, d: Deps = REAL_DEPS): Promise<Fi
   try { entry = await d.resolveSecret(name); }
   catch (e) { return fail(vaultFailReason(e)); }
   if (!entry) return fail("not_found");
+  // Issue #15: a code-only entry under this name holds a placeholder, not a
+  // secret. Refused before the binding check, the connection and the prompt.
+  if (isCodeOnly(entry.flags)) return fail("no_password");
 
   const savedOrigin = entry.origin;
   if (!savedOrigin) return fail("no_origin_binding");
@@ -1016,8 +1027,8 @@ const CODE_PROPS = {
 register(
   "fill_sms_code",
   "Wait (bounded) for the newest one-time code that arrived by text message (macOS Messages) since <since>, and " +
-  "type it into the one-time-code field, after an origin match against a saved credential for <domain> and " +
-  "consent. Needs Full Disk Access for the process running this server. Returns only {filled, reason?}; never " +
+  "type it into the one-time-code field, after an origin match against a saved credential for <domain> (a " +
+  "code-only entry from apinj-code-only counts) and consent. Needs Full Disk Access for the process running this server. Returns only {filled, reason?}; never " +
   "the code, the message, or the sender.",
   { type: "object", properties: CODE_PROPS, required: ["tabId", "domain"], additionalProperties: false },
   (args) => fillSmsCode(args),
@@ -1026,7 +1037,8 @@ register(
 register(
   "fill_email_code",
   "Wait (bounded) for the newest one-time code that arrived by email since <since>, and type it into the " +
-  "one-time-code field, after an origin match against a saved credential for <domain> and consent. The email " +
+  "one-time-code field, after an origin match against a saved credential for <domain> (a code-only entry from " +
+  "apinj-code-only counts, for sites with no password) and consent. The email " +
   "source is Gmail via OAuth token files named by APINJ_GMAIL_TOKEN_FILE (one per inbox, ':'-joined; all are read). Returns only {filled, reason?}; " +
   "never the code, the message, or the sender.",
   { type: "object", properties: CODE_PROPS, required: ["tabId", "domain"], additionalProperties: false },

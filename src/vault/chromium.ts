@@ -6,7 +6,11 @@ import { join } from "node:path";
 import { decryptChromium } from "./decrypt.ts";
 import { CdpError } from "../cdp.ts";
 import { PUBLIC_SUFFIXES as SUFFIXES } from "../domain.ts";
-export interface Cred { origin: string; username: string; getSecret: () => string; }
+export interface Cred {
+  origin: string; username: string; getSecret: () => string;
+  /** Issue #15: a Keychain code-only entry (comment flag `code=only`). It binds the code tools only; there is no password. */
+  codeOnly?: boolean;
+}
 /** One Chromium-family browser whose saved logins we can read. */
 export interface BrowserProfile {
   /** Display name, used in error messages. */

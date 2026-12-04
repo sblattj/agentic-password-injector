@@ -237,6 +237,49 @@ https://online.example.com`) and returns `siblingHost: "www.example.com"`.
 covers `login`, `fill_credential`, `fill_totp`, `fill_sms_code` and
 `fill_email_code`.
 
+## Code-only sign-ins (emailed or texted codes)
+
+Some sites have no password: you type your email, the site sends a code, you
+type the code. `fill_email_code` / `fill_sms_code` can read that code, but they
+type it only on the bound origin of a **saved entry** for the domain, and there
+is no password to save. A code-only entry is that binding and nothing more:
+
+```sh
+# from a checkout:   bun run code-only set ...
+# from the package:  apinj-code-only set ...
+apinj-code-only set example.com https://www.example.com you@example.com
+apinj-code-only show example.com
+apinj-code-only clear example.com
+```
+
+- **Name it after the domain the caller will pass.** With no `name`, the tools
+  look the Keychain up under `apinj:<domain>`, so an entry named `example.com`
+  is found by `fill_email_code({tabId, domain: "example.com"})`. Any other name
+  needs `name` on every call.
+- **Origin** is the https page the code is typed on. Other hosts of the same
+  site use the sibling-host list above, keyed by this origin
+  (`apinj-sibling-hosts set https://www.example.com login.example.com`).
+- **Username** is the account the site sends the code to.
+  `fill_credential {field: "username"}` types it on the identifier step.
+
+The entry is `apinj:<name>`, account `<username>`, comment
+`<origin> code=only`, and a placeholder `-` password that is never read:
+`login`, `fill_credential {field: "password"}` and `fill_secret` refuse it with
+`no_password` before they connect to the tab or raise a prompt.
+`list_credentials` reports `code_only: true`.
+
+`set` refuses (`has_password`) when `apinj:<name>` already holds a real login,
+even with `--replace`, and `clear` will not remove one: that password would
+need a human to type it again. Replacing a code-only entry needs `--replace`.
+To turn a code-only entry into a real login later, use `save_credential` with
+`replace: true`; the human types the password and the `code=only` flag goes.
+
+Why a command and not a tool: the binding decides where your emailed and
+texted codes may be typed. A tool would let a prompt-injected model bind a
+code-only entry to its own origin and then collect your other sites' codes.
+So, like `sel=allow`, `fill=` and the sibling-host list, it is set by a person
+at storage time.
+
 ## Named secrets (non-credential values)
 
 An SSN, a freeze PIN, a date of birth, an account number: a value that is
