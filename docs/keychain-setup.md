@@ -192,6 +192,51 @@ save_totp({ tabId, name, origin, account?, selector?, confirm? })
 Helium, Vivaldi and Arc logins already carry their real origin, so they need no setup and are
 unaffected by the rule above.
 
+## Sibling hosts (same-site sign-in pages)
+
+Sites move their sign-in page between hosts of the same site: a login saved for
+`https://online.example.com` while the page is now on `https://www.example.com`,
+or one saved for `https://members.example.org` while sign-in moved to an identity
+provider at `https://identity.example.org`. The fill is refused with
+`origin_mismatch`, which is correct until you say otherwise.
+
+To say otherwise, store an explicit list of sibling hosts for that credential's
+**saved origin** (the `origin` `list_credentials` reports). It works for every
+backend (Helium, Vivaldi, Arc and Keychain), because the list is its own Keychain
+entry and holds no secret:
+
+```sh
+# from a checkout:   bun run sibling-hosts set ...
+# from the package:  apinj-sibling-hosts set ...
+apinj-sibling-hosts set https://online.example.com www.example.com
+apinj-sibling-hosts show https://online.example.com
+apinj-sibling-hosts clear https://online.example.com
+```
+
+`set` replaces any earlier list for that origin. It refuses the whole list if any
+entry:
+
+- is on another registrable domain (`www.example.com.evil.test`, a homoglyph, or a
+  neighbour under a public suffix: `other.co.uk` for `bank.co.uk`, `b.github.io`
+  for `a.github.io`). "Registrable domain" comes from the Public Suffix List,
+  private suffixes included.
+- is not a bare hostname: no `https://`, no `:port`, no `/path`, no `*`.
+
+The saved origin itself must be https with no port. The fill path checks every
+entry again and drops one that fails (for instance, a hand edit with `security`).
+
+The entry is `apinj-hosts:<saved host>`, account `<saved host>`, with the comment
+`https://<saved host> hosts=<host>,<host>`. The password field holds a placeholder
+`-` that is never read. Its comment origin must equal the credential's saved
+origin, so a copy under another service name binds nothing.
+
+A sibling fill names the sibling host in the consent dialog, writes one stderr
+line (`sibling host www.example.com matched the stored list for
+https://online.example.com`) and returns `siblingHost: "www.example.com"`.
+`list_credentials` shows the valid entries as `sibling_hosts`. The same list
+covers `login`, `fill_credential`, `fill_totp`, `fill_sms_code` and
+`fill_email_code`.
+
 ## Named secrets (non-credential values)
 
 An SSN, a freeze PIN, a date of birth, an account number: a value that is

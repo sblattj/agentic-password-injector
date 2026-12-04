@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Fixes #12: a saved login can't fill when the site moves sign-in to a sibling
+host (origin_mismatch).
+
+### Added
+
+- **Sibling hosts.** A saved credential (any backend: Helium, Vivaldi, Arc or
+  Keychain) may carry a stored, opt-in list of other hosts on the **same
+  registrable domain** where it may also fill. The list is written by a person
+  with the new `apinj-sibling-hosts set <saved-origin> <host>...` CLI and stored
+  as an attributes-only Keychain entry `apinj-hosts:<saved host>`; no tool call
+  can set it. Exact https hosts only, no wildcard, port or path. Registrable
+  domain comes from the Public Suffix List (`tldts`, private suffixes included),
+  so `co.uk` or `github.io` neighbours never count. A bad entry is refused at
+  save time and dropped again at fill time. With no list, behaviour is
+  unchanged.
+- `login`, `fill_credential`, `fill_totp`, `fill_sms_code` and
+  `fill_email_code` fill on a listed sibling host. The consent dialog names
+  it, one stderr line records it, and the result carries `siblingHost`. The
+  navigation guard and per-keystroke re-check bind to that exact host.
+- `list_credentials` reports `sibling_hosts` when a credential has valid ones.
+
+### Changed
+
+- New runtime dependency: `tldts` (Public Suffix List).
+
 ## [0.12.0] - 2026-12-03
 
 Fixes #10: TOTP seeds: keep them off argv, add save_totp, allow a stored

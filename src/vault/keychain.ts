@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import type { Cred } from "./chromium.ts";
 import { CdpError } from "../cdp.ts";
 import { normalizeSaveOrigin } from "../validate.ts";
+import { checkSiblingList, listableHost } from "../siblings.ts";
 
 // Keychain-backed credentials must carry the origin they are bound to, stored in
 // the generic-password *comment* attribute (`-j`). Without it the origin gate has
@@ -378,4 +379,65 @@ export function keychainStoreTotp(e: NewTotpSeed, io: TotpIo = {}): void {
   } catch {
     throw new CdpError("vault_error", "keychain write failed");
   }
+}
+
+// ── Sibling hosts (issue #12) ────────────────────────────────────────────────
+//
+// The opt-in list of other hosts a saved login may fill on, for ANY backend: a
+// browser-store row has nowhere to carry it, and copying the password into the
+// Keychain just to add a flag would mean a human typing it again. So the list is
+// its own entry, keyed by the credential's SAVED HOST (never the caller's domain
+// or entry name), and it holds no secret:
+//
+//   service  apinj-hosts:online.example.com
+//   account  online.example.com
+//   comment  https://online.example.com hosts=www.example.com,login.example.com
+//   password "-"   (a placeholder: `security` needs one; it is never read)
+//
+// It is read ATTRIBUTES ONLY (no `-g`, no `-w`), and the comment's origin must be
+// the saved origin, so an entry copied under another service name binds nothing.
+// Write it with `apinj-sibling-hosts set`, which refuses a bad entry; the fill
+// path re-checks every entry (src/siblings.ts) and drops a bad one.
+
+function hostsSvc(host: string) { return `apinj-hosts:${host}`; }
+const HOSTS_PLACEHOLDER = "-";
+
+/** The stored list for `savedOrigin`, or [] when there is none. Throws `vault_locked` on a fault. */
+export function keychainSiblingHosts(savedOrigin: string, io: TotpIo = {}): string[] {
+  const host = listableHost(savedOrigin);
+  if (!host) return [];
+  const attrs = securityRun(["find-generic-password", "-s", hostsSvc(host), ...kcArgs(io)], io.run);
+  if (attrs === null) return [];
+  const { origin, flags } = parseComment(attrs);
+  if (normalizeSaveOrigin(origin) !== normalizeSaveOrigin(savedOrigin)) return [];
+  return (flags.hosts ?? "").split(",").map((h) => h.trim()).filter(Boolean);
+}
+
+/**
+ * Writes (or replaces, `-U`) the list for `savedOrigin` over `security -i`.
+ * Re-validates with `checkSiblingList` whatever the caller did, and throws
+ * `invalid_sibling_list` (naming no value) when it does not pass.
+ */
+export function keychainStoreSiblingHosts(savedOrigin: string, hosts: readonly string[], io: TotpIo = {}): string[] {
+  const c = checkSiblingList(savedOrigin, hosts);
+  if (!c.ok || c.hosts.length === 0) throw new CdpError("invalid_sibling_list", "sibling list refused");
+  const host = listableHost(savedOrigin)!;
+  const line = [
+    "add-generic-password", "-U",
+    "-s", securityQuote(hostsSvc(host)),
+    "-a", securityQuote(host),
+    "-j", securityQuote(`https://${host} hosts=${c.hosts.join(",")}`),
+    "-w", securityQuote(HOSTS_PLACEHOLDER),
+    ...(io.keychain ? [securityQuote(io.keychain)] : []),
+  ].join(" ") + "\n";
+  try { (io.runStdin ?? realRunStdin)(line); }
+  catch { throw new CdpError("vault_error", "keychain write failed"); }
+  return c.hosts;
+}
+
+/** Removes the list. True when one existed. */
+export function keychainClearSiblingHosts(savedOrigin: string, io: TotpIo = {}): boolean {
+  const host = listableHost(savedOrigin);
+  if (!host) return false;
+  return securityRun(["delete-generic-password", "-s", hostsSvc(host), ...kcArgs(io)], io.run) !== null;
 }

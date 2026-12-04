@@ -19,8 +19,9 @@ import { totpCode } from "./totp.ts";
 import { resolveCredential, type Resolved } from "./vault/index.ts";
 import {
   isStorablePassword, isStorableUsername, keychainExisting, keychainHasTotp, keychainSecret, keychainStore,
-  keychainTotpEntry, keychainTotpSeed, type NewCredential, type SecretEntry,
+  keychainSiblingHosts, keychainTotpEntry, keychainTotpSeed, type NewCredential, type SecretEntry,
 } from "./vault/keychain.ts";
+import { siblingOrigins } from "./siblings.ts";
 import type { Cred } from "./vault/chromium.ts";
 
 export interface ToolSchema { name: string; description: string; inputSchema: Record<string, unknown>; }
@@ -57,6 +58,12 @@ export interface Deps {
    * attributes only. Optional so older test doubles keep the old behaviour.
    */
   keychainTotpEntry?: (name: string) => { origin: string; fill: string[] } | null;
+  /**
+   * The credential's stored sibling-host list (issue #12), keyed by its SAVED
+   * origin, attributes only. Optional so older test doubles keep the old
+   * behaviour; every entry is re-checked by `siblingOrigins` before use.
+   */
+  siblingHosts?: (savedOrigin: string) => string[];
   /** Where a mapped fill is logged. Defaults to stderr (the MCP server's log). */
   log?: (line: string) => void;
   /** Waits between submit checks (login's requestSubmit fallback). Defaults to a real timer. */
@@ -83,6 +90,7 @@ export const REAL_DEPS: Deps = {
   keychainHasTotp,
   keychainTotpSeed,
   keychainTotpEntry: (name) => keychainTotpEntry(name),
+  siblingHosts: (savedOrigin) => keychainSiblingHosts(savedOrigin),
   log: (line) => console.error(line),
 };
 
@@ -186,8 +194,8 @@ function vaultFailReason(e: unknown): string {
 async function gated(
   d: Deps,
   args: { tabId?: unknown; domain?: unknown; name?: unknown },
-  run: (send: Send, cred: Cred, guard: Guard, boundOrigin: string) => Promise<FillResult>,
-  consent?: (cred: Cred) => Promise<boolean | ConsentOutcome>,
+  run: (send: Send, cred: Cred, guard: Guard, boundOrigin: string, viaSibling: boolean) => Promise<FillResult>,
+  consent?: (cred: Cred, boundOrigin: string) => Promise<boolean | ConsentOutcome>,
   /** Extra origins from a STORED mapping (fill_totp only). Never from call args. */
   alsoAllow: (cred: Cred) => string[] = () => [],
 ): Promise<FillResult> {
@@ -214,18 +222,50 @@ async function gated(
   const savedOrigin = savedOriginFor(cred);
   if (!savedOrigin) return fail("no_origin_binding");
 
+  // Issue #12: the credential's stored sibling-host list, keyed by its SAVED
+  // origin (never by `domain` or `name`, which the caller chose). Every entry is
+  // re-checked here: same registrable domain, exact https host, or dropped.
+  // A fault reading the list must not break a fill on the saved origin itself,
+  // so it is remembered and reported only if the tab then fails to match.
+  let siblings: string[] = [];
+  let siblingFault: unknown = null;
+  if (d.siblingHosts) {
+    try { siblings = siblingOrigins(savedOrigin, d.siblingHosts(savedOrigin)); }
+    catch (e) { siblingFault = e; }
+  }
+  const primary = [savedOrigin, ...alsoAllow(cred)];
+  const isSibling = (bound: string) => !primary.some((o) => originMatches(bound, o)) && siblings.some((o) => originMatches(bound, o));
+
   // The human authorises the BOUND origin — the same value the gate enforces.
-  return gatedOnOrigin(
-    d, tabId, [savedOrigin, ...alsoAllow(cred)],
+  const res = await gatedOnOrigin(
+    d, tabId, [...primary, ...siblings],
     // The dialog names the origin the tab actually matched: for a mapped TOTP
-    // fill that is the mapped origin, which is where the code will land.
-    consent ? () => consent(cred) : (bound) => d.confirmInjection(bound, cred.username, domain),
-    (send, guard, bound) => run(send, cred, guard, bound),
+    // fill that is the mapped origin, for a sibling the sibling host, which is
+    // where the value will land.
+    consent ? (bound) => consent(cred, bound) : (bound) => d.confirmInjection(bound, cred.username, domain),
+    async (send, guard, bound) => {
+      const viaSibling = isSibling(bound);
+      const out = await run(send, cred, guard, bound, viaSibling);
+      if (!viaSibling || !out.filled) return out;
+      // A sibling fill is never silent: one stderr line per use, names only, and
+      // the result says which host the rule matched.
+      const host = new URL(bound).hostname;
+      (d.log ?? ((l: string) => console.error(l)))(
+        `[agentic-password-injector] sibling host ${host} matched the stored list for ${savedOrigin}`,
+      );
+      return { ...out, siblingHost: host };
+    },
   );
+  if (siblingFault && res.reason === "origin_mismatch") return fail(vaultFailReason(siblingFault));
+  return res;
 }
 
 // ── list_credentials ─────────────────────────────────────────────────────────
-export interface CredentialMeta { origin: string; username: string; backend: string; has_totp: boolean }
+export interface CredentialMeta {
+  origin: string; username: string; backend: string; has_totp: boolean;
+  /** Issue #12: the stored sibling hosts that pass the checks. Present only when there are some. */
+  sibling_hosts?: string[];
+}
 
 /** Metadata only — no password, no seed, no getSecret call. */
 export async function listCredentials(args: unknown, d: Deps = REAL_DEPS): Promise<{ credentials: CredentialMeta[]; reason?: string }> {
@@ -252,6 +292,11 @@ export async function listCredentials(args: unknown, d: Deps = REAL_DEPS): Promi
   let has_totp: boolean;
   try { has_totp = d.keychainHasTotp(name ?? domain); }
   catch (e) { return { credentials: [], reason: vaultFailReason(e) }; }
+  let sibling_hosts: string[] = [];
+  if (d.siblingHosts && r.cred.origin) {
+    try { sibling_hosts = siblingOrigins(r.cred.origin, d.siblingHosts(r.cred.origin)).map((o) => new URL(o).hostname); }
+    catch (e) { return { credentials: [], reason: vaultFailReason(e) }; }
+  }
   return {
     credentials: [{
       // Metadata only, and metadata must still render for an unbound credential —
@@ -260,6 +305,7 @@ export async function listCredentials(args: unknown, d: Deps = REAL_DEPS): Promi
       username: r.cred.username,
       backend: r.backend,
       has_totp,
+      ...(sibling_hosts.length ? { sibling_hosts } : {}),
     }],
   };
 }
@@ -501,7 +547,7 @@ export async function fillTotp(args: unknown, d: Deps = REAL_DEPS): Promise<Fill
     } catch (e) { return fail(vaultFailReason(e)); }
   }
 
-  return gated(d, (args ?? {}) as any, async (send, cred, guard, bound) => {
+  return gated(d, (args ?? {}) as any, async (send, cred, guard, bound, viaSibling) => {
     // The seed is read here, used here, and dropped here. It is never returned,
     // never logged, and the generated code is never returned either.
     const seed = d.keychainTotpSeed(entryName);
@@ -517,7 +563,8 @@ export async function fillTotp(args: unknown, d: Deps = REAL_DEPS): Promise<Fill
       await guard();
       await d.typeIntoField(send, sel, code, guard);
     } finally { code = ""; }
-    if (originMatches(bound, savedOriginFor(cred))) return { filled: true };
+    // A sibling fill is reported by `gated` (siblingHost), not as a mapping.
+    if (viaSibling || originMatches(bound, savedOriginFor(cred))) return { filled: true };
     // A mapped fill is never silent: one stderr line per use, names only.
     (d.log ?? ((l: string) => console.error(l)))(
       `[agentic-password-injector] fill_totp: apinj-totp:${entryName.replace(/[^\x21-\x7e]/g, "?")} typed on mapped origin ${bound} ` +
@@ -752,7 +799,7 @@ async function fillCode(kind: "sms" | "email", args: unknown, d: Deps, c: CodeDe
       await d.typeIntoField(send, sel, code, guard, { events });
     } finally { code = ""; }
     return { filled: true };
-  }, (cred) => c.confirm(promptKind, cred.origin));
+  }, (_cred, bound) => c.confirm(promptKind, bound));
 }
 
 export const fillSmsCode = (args: unknown, d: Deps = REAL_DEPS, c: CodeDeps = REAL_CODE_DEPS) => fillCode("sms", args, d, c);

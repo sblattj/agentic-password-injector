@@ -21,6 +21,8 @@ export type FillResult = {
   filled: boolean; submitted?: boolean; submitVia?: "click" | "trustedClick" | "requestSubmit"; reason?: string; hint?: string;
   /** `fill_totp` only: set when the code went to a STORED mapped origin, not the credential's (issue #10). */
   mappedOrigin?: string;
+  /** Set when the tab matched a host on the credential's stored sibling list, not its saved origin (issue #12). */
+  siblingHost?: string;
 };
 
 export const fail = (reason: string): FillResult => ({ filled: false, reason });

@@ -32,6 +32,8 @@ Every credential is bound to an origin **that comes from the vault, never from t
 
 That comparison happens **before** `confirmInjection` is called, so a mismatched tab cannot even raise a dialog — an attacker-controlled page must not be able to make you answer a prompt about someone else's domain. `decideGate` (`src/gate.ts`) is then the second, authoritative check, and it evaluates origin-match *first*, so a mismatch is refused regardless of what the user answered.
 
+**Sibling hosts (opt-in).** A site that moves its sign-in page from `online.example.com` to `www.example.com` (or to an `identity.` host) would otherwise strand every login saved in the browser. A credential may carry a **stored** list of other hosts on the **same registrable domain** where it may also fill (`src/siblings.ts`). The list is keyed by the credential's saved origin and written by a person with `apinj-sibling-hosts set`, never by a tool call. It takes exact https hosts only (no wildcard, port or path), and "same registrable domain" is decided by the real Public Suffix List (`tldts`) with private suffixes included, so `a.github.io` and `b.github.io`, or `x.co.uk` and `y.co.uk`, never count as siblings. A bad entry is refused at save time and dropped again at fill time. With no list, nothing changes. A sibling fill names the sibling host in the consent dialog, logs one stderr line (sibling host and saved origin, never a value), and returns `siblingHost`. Every guard above still binds to the exact host the tab matched. See [Sibling hosts](docs/keychain-setup.md#sibling-hosts-same-site-sign-in-pages).
+
 ### 3. The origin is re-asserted immediately before every keystroke (the TOCTOU close)
 
 The consent dialog stays open for up to `APINJ_CONSENT_TIMEOUT_S` seconds (default 25). In that window the tab can be navigated away: by a page timer, a meta-refresh, a subframe navigating the top, or, most directly, the same prompt-injected model calling `navigate_page` through its own browser MCP. You truthfully approved `mybank.com`; the password lands on `evil.com`.
@@ -132,17 +134,17 @@ With `CDP_ENDPOINTS` set, a `tabId` of `endpoint:<name>/<targetId>` reaches anot
 
 | Tool | Arguments | Returns |
 | --- | --- | --- |
-| `list_credentials` | `domain` (required), `name?` | `{ credentials: [{ origin, username, backend, has_totp }], reason? }` |
-| `fill_credential` | `tabId`, `domain`, `field: "username" \| "password"` (required), `name?`, `events?` | `{ filled, reason? }` |
-| `login` | `tabId`, `domain` (required), `name?`, `submit?: boolean`, `events?` | `{ filled, submitted, submitVia?, reason? }` |
-| `fill_totp` | `tabId`, `domain` (required), `name?`, `selector?` | `{ filled, mappedOrigin?, reason? }` |
+| `list_credentials` | `domain` (required), `name?` | `{ credentials: [{ origin, username, backend, has_totp, sibling_hosts? }], reason? }` |
+| `fill_credential` | `tabId`, `domain`, `field: "username" \| "password"` (required), `name?`, `events?` | `{ filled, siblingHost?, reason? }` |
+| `login` | `tabId`, `domain` (required), `name?`, `submit?: boolean`, `events?` | `{ filled, submitted, submitVia?, siblingHost?, reason? }` |
+| `fill_totp` | `tabId`, `domain` (required), `name?`, `selector?` | `{ filled, mappedOrigin?, siblingHost?, reason? }` |
 | `fill_secret` | `tabId`, `name` (required), `selector?`, `format?`, `events?` | `{ filled, reason? }` |
 | `save_credential` | `name`, `origin`, `username` (required), `replace?` | `{ saved, name, origin, username, backend }` or `{ saved: false, reason }` |
 | `save_totp` | `tabId`, `name`, `origin` (required), `account?`, `selector?`, `confirm?` | `{ saved, name, origin, account, verified, confirmTyped?, confirmReason? }` or `{ saved: false, reason }` |
 | `passkey_register` | `tabId`, `name`, `origin` (required), `selector?`, `timeoutMs?`, `replace?` | `{ saved, name, origin, rpId }` or `{ saved: false, reason }` |
 | `passkey_login` | `tabId`, `name` (required), `selector?`, `timeoutMs?` | `{ used, reason? }` |
-| `fill_sms_code` | `tabId`, `domain` (required), `name?`, `selector?`, `since?`, `timeoutMs?`, `events?` | `{ filled, reason? }` |
-| `fill_email_code` | `tabId`, `domain` (required), `name?`, `selector?`, `since?`, `timeoutMs?`, `events?` | `{ filled, reason? }` |
+| `fill_sms_code` | `tabId`, `domain` (required), `name?`, `selector?`, `since?`, `timeoutMs?`, `events?` | `{ filled, siblingHost?, reason? }` |
+| `fill_email_code` | `tabId`, `domain` (required), `name?`, `selector?`, `since?`, `timeoutMs?`, `events?` | `{ filled, siblingHost?, reason? }` |
 
 - `tabId` is a **CDP target id**, always explicit, never "the active tab". A bare id is a tab in the `CDP_BASE` browser. `endpoint:<name>/<targetId>` (cdp-toolkit's selector form) is a tab in a browser named in `CDP_ENDPOINTS`; see [Several browsers](#several-browsers-named-endpoints).
 - `domain` is the domain of the *saved credential* (`github.com`), and must be a registrable domain.
