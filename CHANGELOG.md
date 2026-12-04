@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-04
+
+Fixes #13: login/fill_credential: password input inside an open shadow root is
+not detected (no_password_field).
+
+### Fixed
+
+- **Password boxes inside open shadow roots are found.** `login` and
+  `fill_credential` looked only at light-DOM inputs, so a sign-in page that
+  renders its fields in custom elements (each `<input>` in its own open shadow
+  root) failed with `no_password_field`. Detection still checks the light DOM
+  first, unchanged; only when it holds no visible password box does it walk open
+  shadow roots, in composed-tree order, so the username box before the password
+  is still the one chosen. Closed shadow roots stay unreachable. The value goes
+  in as real `Input.insertText` keystrokes on the inner input, as before.
+- **`submit:true` works on those pages.** The form or Sign in button is found
+  across shadow boundaries (the light-DOM form, a submit button inside the
+  form's components, or a sign-in-labelled button), and a sign-in-labelled
+  submit is preferred, so a show-password toggle that is itself a submit button
+  is never clicked. The typed field is blurred before the click, as a human's
+  click does, so components that commit their value on `change` see it instead
+  of submitting empty. The trusted-click hit test descends through open shadow
+  roots.
+
+### Added
+
+- `bun run verify:live-shadow-login`: drives the real `login {submit:true}`
+  path against a local fixture page with shadow-root fields, in its own headless
+  browser on its own port and profile. It never touches a running browser.
+
 ## [0.13.0] - 2026-12-04
 
 Fixes #12: a saved login can't fill when the site moves sign-in to a sibling
