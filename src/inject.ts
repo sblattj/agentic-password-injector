@@ -291,10 +291,53 @@ export const DETECT_EXPR =
   `return els.map((e,idx)=>{e.setAttribute('data-apinj','i'+idx);` +
   `return {sel:'[data-apinj="i'+idx+'"]',type:(e.type||'text'),visible:vis(e),idx};});})()`;
 
+/**
+ * The same detection, crossing OPEN shadow roots (issue #13).
+ *
+ * A sign-in page that renders its password box inside a custom element
+ * (`<x-password-field>` with its own `<input type="password">` in an open shadow
+ * root) has NO password input in the light DOM, so the shallow pass returns
+ * nothing and `login`/`fill_credential` refused with `no_password_field`.
+ *
+ * Order is composed-tree order: a depth-first walk that descends into a host's
+ * shadow root at the host's position. `chooseFields` picks the username as the
+ * last text/email box BEFORE the password, so a breadth-first order (every root
+ * after all of the light DOM) would pick the wrong box.
+ *
+ * Stamps use a `d` prefix, never the shallow pass's `i`: `PIERCE_FN` tries
+ * `document.querySelector` first, so a light-DOM input still carrying `i2` from
+ * the shallow pass would win over a shadow input also stamped `i2`, and the
+ * password would land in the wrong box. Every connected input is re-stamped on
+ * each call, so no stale `d` stamp can point at a live input.
+ *
+ * Closed shadow roots have a null `shadowRoot` and are never entered.
+ */
+export const DEEP_DETECT_EXPR =
+  `(()=>{const vis=${VISIBLE_FN};const els=[];` +
+  `const walk=(r)=>{let all=[];try{all=[...r.querySelectorAll('*')]}catch(_){}` +
+  `for(const e of all){if(String(e.tagName||'').toUpperCase()==='INPUT')els.push(e);` +
+  `if(e.shadowRoot)walk(e.shadowRoot)}};walk(document);` +
+  `return els.map((e,idx)=>{e.setAttribute('data-apinj','d'+idx);` +
+  `return {sel:'[data-apinj="d'+idx+'"]',type:(e.type||'text'),visible:vis(e),idx};});})()`;
+
+/**
+ * Light DOM first, exactly as before. Only when it holds no visible password box
+ * (and no ambiguity) does detection cross open shadow roots, so every page that
+ * worked before keeps the same candidate set and the same ambiguity refusals.
+ */
 export async function detectLoginFields(send: Send): Promise<{ user?: string; pass?: string; ambiguous?: boolean }> {
   const r = await send<{ result: { value: InputInfo[] } }>("Runtime.evaluate", {
     expression: DETECT_EXPR,
     returnByValue: true,
   });
-  return chooseFields(r.result.value ?? []);
+  const shallow = chooseFields(r?.result?.value ?? []);
+  if (shallow.pass || shallow.ambiguous) return shallow;
+  const deep = await send<{ result: { value: InputInfo[] } }>("Runtime.evaluate", {
+    expression: DEEP_DETECT_EXPR,
+    returnByValue: true,
+  });
+  const found = chooseFields(deep?.result?.value ?? []);
+  // No password anywhere: keep the shallow answer (a light-DOM username box,
+  // if any) so identifier-first pages behave exactly as before.
+  return found.pass || found.ambiguous ? found : shallow;
 }

@@ -83,6 +83,7 @@ Field choice is a pure, unit-tested function over what the page reports, not a `
 - **Focus is verified**, in its own round-trip immediately before inserting: `Input.insertText` lands wherever focus *is*, and `.focus()` can be silently undone by an `onfocus` handler or an async focus-steal. Failure throws `focus_lost` and nothing is typed (`FOCUS_CHECK`, `src/inject.ts`). The check is boolean-only — it never reads `value`, so it is not a reveal path.
 - **OTP fields are matched conservatively.** A bare "code" is deliberately *not* matched: "Zip code" and "Promo code" routinely precede the real OTP box, and typing a live one-time code into one is a disclosure (`OTP_RE`, `src/tools.ts`). Probe stamps are unique per call, so a stale attribute from a previous probe cannot make a later selector resolve to the wrong element.
 - **Shadow roots are pierced, but nothing is installed on the page.** A field inside an open shadow root (`<atlas-input>`, Angular Material, Salesforce LWC) is invisible to `document.querySelector`, which finds only the host — so focus lands on the host and the keystroke goes elsewhere. `PIERCE_FN` (`src/inject.ts`) walks open shadow roots breadth-first as an **inline expression**, never a cached `window.__pierce` global: a page that pre-defines such a global would choose the target of every later injection. The focus check walks `shadowRoot.activeElement` down to the same element before comparing, so piercing and focus-verification are not mutually exclusive.
+- **Login fields inside open shadow roots are found too, light DOM first.** `login` and `fill_credential` look for the password box in the light DOM exactly as before; only when there is no visible one does detection walk open shadow roots, in composed-tree order so the username box before the password is still the one chosen. A page that worked before keeps the same candidates and the same `ambiguous_password_field` refusals. With `submit:true` the Sign in button is found across shadow boundaries (the light-DOM form, the box's own component roots, or a sign-in-labelled button), and the typed field is blurred before the click, as a human's click does, so components that commit their value on `change` see it. Closed shadow roots stay unreachable.
 
 ### 9. Named secrets are a narrower capability, not a selector API
 
@@ -396,6 +397,11 @@ bun run mcp           # run the server on stdio
 # piercing two shadow roots deep, the deep focus check, field clearing, and the
 # composed-event burst. No secret involved; it opens its own tab and closes it.
 CDP_BASE=http://127.0.0.1:9222 bun run verify:live
+
+# The real login {submit:true} path against a shadow-root password box (issue #13).
+# Launches its own headless browser on its own port and profile (a Playwright
+# headless shell, or APINJ_LIVE_BROWSER) and never touches 9222.
+bun run verify:live-shadow-login
 ```
 
 `test/live-check.ts` earns its place: the unit suites drive those expressions against a shim,

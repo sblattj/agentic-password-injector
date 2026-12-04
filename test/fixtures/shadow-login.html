@@ -1,0 +1,64 @@
+<!doctype html><meta charset="utf-8"><title>apinj shadow-root login check</title>
+<body>
+<!--
+  Issue #13 fixture. The password box is a custom element whose <input> lives in
+  an OPEN shadow root, as on design-system sign-in pages. The component only
+  takes a value the way a real edit gives it: a trusted `input` on the inner box,
+  then committed on the inner box's `change` (fired by the browser when an edited
+  field loses focus). A value poked in from outside (a light-DOM proxy, an
+  untrusted event) never reaches `.value`, so Sign in spins with no request.
+
+  ?btn=light   Sign in is a type=button inside a light-DOM <form> (default)
+  ?btn=shadow  no <form>; Sign in is a <button> inside an <x-button> shadow root
+-->
+<div id="host"></div>
+<div id="state">idle</div>
+<script>
+const MODE = new URLSearchParams(location.search).get('btn') || 'light';
+
+class XPassword extends HTMLElement {
+  constructor() {
+    super();
+    this._value = '';
+    this._edited = false;
+    const r = this.attachShadow({ mode: 'open' });
+    r.innerHTML = '<label>Password <input id="inner-pw" type="password" autocomplete="current-password"></label>';
+    const i = r.querySelector('input');
+    i.addEventListener('input', (e) => { if (e.isTrusted) this._edited = true; });
+    i.addEventListener('change', (e) => { if (e.isTrusted && this._edited) this._value = i.value; });
+  }
+  get value() { return this._value; }
+}
+class XButton extends HTMLElement {
+  constructor() {
+    super();
+    const r = this.attachShadow({ mode: 'open' });
+    r.innerHTML = '<button type="button" id="inner-signin">Sign in</button>';
+    r.querySelector('button').addEventListener('click', () => signIn());
+  }
+}
+customElements.define('x-password', XPassword);
+customElements.define('x-button', XButton);
+
+const host = document.getElementById('host');
+if (MODE === 'shadow') {
+  host.innerHTML = '<input id="user" type="email" autocomplete="username"><x-password id="pw"></x-password><x-button id="signin"></x-button>';
+} else {
+  host.innerHTML = '<form id="f" onsubmit="return false"><input id="user" type="email" autocomplete="username">' +
+    '<x-password id="pw"></x-password><button type="button" id="signin">Sign in</button></form>';
+  document.getElementById('signin').addEventListener('click', () => signIn());
+}
+
+window.__requests = 0;
+async function signIn() {
+  const u = document.getElementById('user').value;
+  const p = document.getElementById('pw').value;
+  if (!u || !p) { document.getElementById('state').textContent = 'spinning'; return; } // no request, forever
+  document.getElementById('state').textContent = 'sent';
+  window.__requests++;
+  // The fixture's sentinel, never a real secret. Only a length and a match bit go out.
+  await fetch('/login', { method: 'POST', body: JSON.stringify({ u, len: p.length, match: p === window.__expect }) });
+  location.href = '/done'; // a real sign-in moves on; the injector's stuck check must see that
+}
+</script>
+</body>

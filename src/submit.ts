@@ -22,33 +22,80 @@ import { GateAbort, type Guard } from "./gated.ts";
 export const SUBMIT_FALLBACK_DEFAULT_MS = 3_000;
 const SUBMIT_POLL_MS = 500;
 
-const FORM = `document.querySelector('input[type=password]')?.form`;
-const BUTTON = `f.querySelector('[type=submit],button[type=submit],button')`;
+// Issue #13: the password box may live inside an OPEN shadow root, where
+// `document.querySelector` cannot see it and `input.form` is null (form
+// association does not cross a shadow boundary). So:
+//  - PW: the light-DOM password box as before; only when there is none, the
+//    first password box found walking open shadow roots.
+//  - FORM: `p.form` as before; for a shadow-root box, the nearest <form> among
+//    its composed ancestors (parentNode, then a shadow root's host).
+//  - BUTTON: the form's button as before (and, failing that, a submit button
+//    inside the form's own components); for a shadow-root box with no form, the
+//    nearest root outward from the box that holds a submit button, then a plain
+//    button in the box's own component roots (never a bare first button on the
+//    page). A light-DOM box with no form still finds nothing, as before.
+// Every step that holds a name is a `const` inside one inline IIFE, never a
+// page global, so the page cannot redefine the lookup (same rule as PIERCE_FN).
+const DEEP_FIND =
+  `const dqa=(r,s,ok)=>{const q=[r];for(let i=0;i<q.length;i++){let all=[];try{all=[...q[i].querySelectorAll('*')]}catch(_){}` +
+  `let hs=[];try{hs=[...q[i].querySelectorAll(s)]}catch(_){}for(const h of hs)if(!ok||ok(h))return h;` +
+  `for(const e of all)if(e.shadowRoot)q.push(e.shadowRoot)}return null};` +
+  `const dq=(r,s)=>dqa(r,s,null);` +
+  `const lbl=(e)=>/^\\s*(sign\\s*in|log\\s*in|login|continue|next|submit|verify)\\b/i.test(String(e.getAttribute&&e.getAttribute('aria-label')||e.textContent||e.value||''));`;
+const PW =
+  `const p=document.querySelector('input[type=password]')||dq(document,'input[type=password]');` +
+  `const sh=!!(p&&p.getRootNode&&p.getRootNode()!==document);`;
+const FORM_OF =
+  `let f=p?p.form:null;if(p&&!f&&sh){let n=p;while(n){if(n.tagName==='FORM'){f=n;break}n=n.parentNode||n.host||null}}`;
+const SUBMIT_SEL = `'[type=submit],button[type=submit],button'`;
+const BUTTON_OF =
+  `let b=null;if(f){b=f.querySelector(${SUBMIT_SEL});if(!b&&sh)b=dq(f,'button[type=submit],input[type=submit]')||dq(f,'button')}` +
+  `else if(sh){let r=p.getRootNode();const rs=[];while(r){rs.push(r);r=r.host?r.host.getRootNode():null}` +
+  `for(const x of rs){b=dq(x,'button[type=submit],input[type=submit]');if(b)break}` +
+  `if(!b)for(const x of rs){if(x===document)break;b=dq(x,'button');if(b)break}` +
+  `if(!b)for(const x of rs){b=dqa(x,'button,[role=button]',lbl);if(b)break}}`;
+const LOOKUP = DEEP_FIND + PW + FORM_OF + BUTTON_OF;
+
+/**
+ * Before the click, take focus off the field that was just typed into, as a
+ * human's click on the button does. `Input.insertText` fires `input` but not
+ * `change`; the UA fires `change` (trusted) only when an edited field loses
+ * focus, and a scripted `.click()` moves no focus. Components that commit their
+ * value on `change`/`blur` (common for shadow-DOM form fields) otherwise submit
+ * an empty model and the page spins with no request.
+ */
+const BLUR_ACTIVE =
+  `try{let a=document.activeElement;while(a&&a.shadowRoot&&a.shadowRoot.activeElement)a=a.shadowRoot.activeElement;` +
+  `if(a&&a!==document.body&&typeof a.blur==='function'&&(a.tagName==='INPUT'||a.tagName==='TEXTAREA'))a.blur()}catch(_){}`;
 
 /** Clicks the password form's submit button; returns the page URL at click time, or null when there is no form/button. */
 export const SUBMIT_CLICK_EXPR =
-  `(()=>{const f=${FORM};if(!f)return null;const b=${BUTTON};if(!b)return null;const h=location.href;b.click();return h})()`;
+  `(()=>{${LOOKUP}if(!b)return null;const h=location.href;${BLUR_ACTIVE}b.click();return h})()`;
 
 /**
  * Scrolls the password form's submit button into view and returns its centre in
  * viewport CSS pixels, or null when there is no button, it has no size, or the
- * element at that point is not the button or one of its children.
+ * element at that point is not the button or one of its children. The hit test
+ * descends through open shadow roots (`document.elementFromPoint` reports only
+ * the outermost host), and accepts a hit anywhere on that chain.
  */
 export const SUBMIT_POINT_EXPR =
-  `(()=>{const f=${FORM};if(!f)return null;const b=${BUTTON};if(!b)return null;` +
+  `(()=>{${LOOKUP}if(!b)return null;` +
   `b.scrollIntoView({block:'center',inline:'center'});const r=b.getBoundingClientRect();` +
   `if(!(r.width>0&&r.height>0))return null;const x=r.left+r.width/2,y=r.top+r.height/2;` +
-  `const t=document.elementFromPoint(x,y);if(!t||!(t===b||b.contains(t)))return null;return {x,y}})()`;
+  `let t=document.elementFromPoint(x,y);const hit=(e)=>!!e&&(e===b||b.contains(e));let ok=hit(t);` +
+  `while(!ok&&t&&t.shadowRoot){const u=t.shadowRoot.elementFromPoint(x,y);if(!u||u===t)break;t=u;ok=hit(t)}` +
+  `if(!ok)return null;return {x,y}})()`;
 
 /** True while the click has visibly changed nothing: same URL, password field still there and still filled. */
 export function submitStuckExpr(href: string): string {
-  return `(()=>{if(location.href!==${JSON.stringify(href)})return false;` +
-    `const p=document.querySelector('input[type=password]');return !!(p&&p.form&&p.isConnected&&p.value)})()`;
+  return `(()=>{if(location.href!==${JSON.stringify(href)})return false;${DEEP_FIND}${PW}` +
+    `return !!(p&&(p.form||sh)&&p.isConnected&&p.value)})()`;
 }
 
 /** form.requestSubmit(button) when the button is the form's own submit button, else form.requestSubmit(). */
 export const REQUEST_SUBMIT_EXPR =
-  `(()=>{const f=${FORM};if(!f||typeof f.requestSubmit!=='function')return false;const b=${BUTTON};` +
+  `(()=>{${LOOKUP}if(!f||typeof f.requestSubmit!=='function')return false;` +
   `try{if(b&&b.type==='submit'&&b.form===f)f.requestSubmit(b);else f.requestSubmit()}catch(e){return false}return true})()`;
 
 export function submitFallbackMs(env: Record<string, string | undefined> = process.env): number {
