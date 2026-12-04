@@ -464,6 +464,11 @@ export async function fillCredential(args: unknown, d: Deps = REAL_DEPS): Promis
       // all on an identifier-first page; probe for the username box directly.
       let sel = fields.user ?? null;
       if (!sel) sel = chooseUsernameField(await d.probeFields(send, USER_ATTR, nextToken("user")));
+      // Issue #14: a username-first page whose only box lives in an OPEN shadow
+      // root (a design-system `<x-input>`). Light DOM first, as before; only when
+      // it yields no answer does the probe cross open roots, with the same
+      // chooser, so a lone unlabelled box still needs to be the sole candidate.
+      if (!sel) sel = chooseUsernameField(await d.probeFields(send, USER_ATTR, nextToken("user"), { deep: true }));
       if (!sel) return fail("no_username_field");
       await guard();
       await d.typeIntoField(send, sel, cred.username, guard, { events });

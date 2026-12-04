@@ -946,3 +946,47 @@ test("FIX7: both guards refuse every shared public suffix, and neither list has 
     expect(isRegistrableDomain(ok)).toBe(true);
   }
 });
+
+// ── Issue #14: a username-first page whose box is inside an open shadow root ──
+
+const deepProbe = (shallow: Partial<FieldInfo>[], deep: Partial<FieldInfo>[], calls: boolean[]) =>
+  (async (_s: Send, attr: string, token: string, opts?: { deep?: boolean }) => {
+    calls.push(Boolean(opts?.deep));
+    return (opts?.deep ? deep : shallow).map((x, i) => ({
+      sel: `[${attr}="${token}-${i}"]`, type: "text", name: "", id: "", placeholder: "",
+      label: "", autocomplete: "", focused: false, ...x,
+    })) as FieldInfo[];
+  }) as Deps["probeFields"];
+
+test("#14: fill_credential(username) finds the lone box inside an open shadow root", async () => {
+  const calls: boolean[] = [];
+  const { d, spy } = mkDeps({ detectLoginFields: async () => ({}), probeFields: deepProbe([], [{ id: "input" }], calls) });
+  expect(await fillCredential({ ...ARGS, field: "username" }, d)).toEqual({ filled: true });
+  expect(calls).toEqual([false, true]);
+  expect(spy.typed).toHaveLength(1);
+  expect(spy.typed[0].value).toBe("alice");
+  expect(spy.typed[0].sel).toMatch(/^\[data-apinj-user="user\d+-0"\]$/);
+});
+
+test("#14: a light-DOM username box never triggers the deep probe (unchanged behaviour)", async () => {
+  const calls: boolean[] = [];
+  const { d } = mkDeps({
+    detectLoginFields: async () => ({}),
+    probeFields: deepProbe([{ type: "email", name: "identifier" }], [{ id: "decoy" }, { id: "decoy2" }], calls),
+  });
+  expect(await fillCredential({ ...ARGS, field: "username" }, d)).toEqual({ filled: true });
+  expect(calls).toEqual([false]);
+});
+
+test("#14: two unlabelled boxes across shadow roots still refuse, nothing typed", async () => {
+  const calls: boolean[] = [];
+  const { d, spy } = mkDeps({ detectLoginFields: async () => ({}), probeFields: deepProbe([], [{ id: "a" }, { id: "b" }], calls) });
+  expect(await fillCredential({ ...ARGS, field: "username" }, d)).toEqual({ filled: false, reason: "no_username_field" });
+  expect(calls).toEqual([false, true]);
+  expect(spy.typed).toEqual([]);
+});
+
+test("#14: the real probe expression with deep:true enumerates open shadow roots", () => {
+  expect(probeExpr("data-apinj-user", "user1", { deep: true })).toContain("e.shadowRoot");
+  expect(probeExpr("data-apinj-user", "user1")).not.toContain("e.shadowRoot");
+});

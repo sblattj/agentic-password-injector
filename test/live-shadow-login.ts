@@ -62,7 +62,7 @@ const BASE = `http://127.0.0.1:${cdpPort}`;
 process.env.CDP_BASE = BASE;
 for (let i = 0; i < 100; i++) { try { await fetch(`${BASE}/json/version`); break; } catch { await Bun.sleep(100); } }
 
-const { login, REAL_DEPS } = await import("../src/tools.ts");
+const { login, fillCredential, REAL_DEPS } = await import("../src/tools.ts");
 const { typeIntoField, DEEP_DETECT_EXPR } = await import("../src/inject.ts") as any;
 const { createDispatcher } = await import("../src/cdp.ts");
 
@@ -80,7 +80,7 @@ async function openTab(mode: string) {
     if (r.exceptionDetails) throw new Error(r.exceptionDetails.text);
     return r.result.value;
   };
-  for (let i = 0; i < 50 && !(await evalv(`!!document.getElementById('pw')?.shadowRoot`)); i++) await Bun.sleep(100);
+  for (let i = 0; i < 50 && !(await evalv(`!!(document.getElementById('pw')||document.getElementById('username'))?.shadowRoot`)); i++) await Bun.sleep(100);
   await evalv(`window.__expect=${JSON.stringify(SENTINEL)}`);
   return { id: t.id as string, send, evalv, close: async () => { ws.close(); await fetch(`${BASE}/json/close/${t.id}`); } };
 }
@@ -111,6 +111,24 @@ try {
       got.length === 1 && got[0].u === USERNAME && got[0].match === true && got[0].len === SENTINEL.length, JSON.stringify(got[0] ?? null));
     if (mode.startsWith("atlas")) check(`login[${mode}]: the show-password submit toggle was never clicked`,
       eyeClicks === eyesBefore, `eyeClicks=${eyeClicks - eyesBefore}`);
+    await tab.close();
+  }
+
+  // Issue #14: username-first step, the only box inside an open shadow root.
+  // fill_credential types it; a trusted click on Continue (as AUTH does next)
+  // commits it, and the page moves on carrying the username.
+  {
+    const tab = await openTab("idfirst");
+    const res: any = await fillCredential({ tabId: tab.id, domain: "example.test", field: "username" }, deps);
+    check("fill_credential[idfirst]: filled", res.filled === true, JSON.stringify(res));
+    const inner = await tab.evalv(`document.getElementById('username').shadowRoot.querySelector('input').value`);
+    check("fill_credential[idfirst]: the inner shadow input holds the username", inner === USERNAME, `inner=${JSON.stringify(inner)}`);
+    const pt = await tab.evalv(`(()=>{const b=document.getElementById('signin').shadowRoot.querySelector('button');const r=b.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}})()`);
+    for (const type of ["mouseMoved", "mousePressed", "mouseReleased"])
+      await tab.send("Input.dispatchMouseEvent", { type, x: pt.x, y: pt.y, button: "left", clickCount: 1 });
+    await Bun.sleep(300);
+    const state = await tab.evalv(`document.getElementById('state').textContent`);
+    check("fill_credential[idfirst]: a trusted Continue click moves on with the username", state === `next:${USERNAME}`, `state=${state}`);
     await tab.close();
   }
 

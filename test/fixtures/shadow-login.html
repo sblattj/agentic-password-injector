@@ -12,6 +12,9 @@
   &proxy=0     (atlas only) no light submit button, so the shadow lookup runs
   &eye=1       (atlas only) the toggle sits ONE root deep, ahead of Sign in
   ?btn=shadow  no <form>; Sign in is a <button> inside an <x-button> shadow root
+  ?btn=idfirst username-first step (issue #14): the ONLY box is an <x-input>
+               whose <input id="input"> sits in an open root (the host is
+               id="username"), plus a shadow Continue button; no password yet
   ?btn=atlas   the shape seen on a design-system sign-in page: BOTH inputs in
                their own open roots (both id="input"), a show-password toggle
                that is a type=submit button two roots deep, a light-DOM <form>
@@ -91,7 +94,14 @@ customElements.define('x-eye', XEye);
 customElements.define('x-submit', XSubmit);
 
 const host = document.getElementById('host');
-if (MODE === 'atlas') {
+if (MODE === 'idfirst') {
+  host.innerHTML = '<form id="f"><x-input id="username" kind="text"></x-input><x-submit id="signin"></x-submit></form>';
+  document.getElementById('f').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const u = document.getElementById('username').value;
+    document.getElementById('state').textContent = u ? 'next:' + u : 'spinning';
+  });
+} else if (MODE === 'atlas') {
   host.innerHTML = '<form id="f"><x-input id="user" kind="text"></x-input><x-input id="pw" kind="password"></x-input>' +
     (PROXY ? '<button type="submit" id="proxy" style="display:none">Sign in</button>' : '') + '<x-submit id="signin"></x-submit></form>';
   document.getElementById('f').addEventListener('submit', (e) => { e.preventDefault(); signIn(); });
