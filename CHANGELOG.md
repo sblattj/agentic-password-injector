@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.2] - 2026-12-04
+
+Fixes #14: fill_credential(username): username box inside an open shadow root
+is not detected (no_username_field).
+
+### Fixed
+
+- **Username boxes inside open shadow roots are found on username-first
+  pages.** `fill_credential {field:"username"}` probed light-DOM inputs only,
+  so a first sign-in step whose lone box is a custom element (its `<input>` in
+  an open shadow root) failed with `no_username_field`. The light DOM is still
+  probed first and wins; only when it gives no answer does the probe cross open
+  shadow roots, with the same chooser, so two unlabelled candidates still
+  refuse rather than guess.
+
 ## [0.13.1] - 2026-12-04
 
 Fixes #13: login/fill_credential: password input inside an open shadow root is
