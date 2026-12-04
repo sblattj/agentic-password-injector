@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-04
+
+Fixes #15: fill_email_code/fill_sms_code: support a code-only saved entry for
+passwordless sign-in.
+
+### Added
+
+- **Code-only entries for sites that sign in with an emailed or texted code.**
+  `apinj-code-only set <name> <origin> <username>` stores `apinj:<name>` with
+  the origin, the username and no password (comment flag `code=only`, a `-`
+  placeholder that is never read). `fill_email_code` and `fill_sms_code` fill on
+  it, with the same opt-in sibling-host rules as 0.13.0, and
+  `fill_credential {field:"username"}` types its username. `list_credentials`
+  marks it `code_only: true`. It is a command, not an MCP tool: a binding the
+  model could create would let it route your codes to an origin it chose.
+
+### Changed
+
+- **`login`, `fill_credential {field:"password"}` and `fill_secret` refuse a
+  code-only entry with `no_password`**, beside the origin-binding check: no
+  connection, no prompt, no keychain read. `apinj-code-only` never replaces or
+  removes an entry that holds a real login (`has_password`).
+
 ## [0.13.2] - 2026-12-04
 
 Fixes #14: fill_credential(username): username box inside an open shadow root
