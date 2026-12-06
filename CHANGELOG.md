@@ -7,6 +7,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-06
+
+Fixes #16: login submit: clicks a show-password toggle, reports submitted:true,
+leaves the password readable; can submit up to 3 times.
+
+### Fixed
+
+- **`login` with `submit: true` never clicks a show/hide-password toggle.** It
+  clicked the first button in the form, which on many pages is the toggle. The
+  sign-in button is now chosen by what each button is; when none is clearly it,
+  nothing is clicked and the result is `submitted: false` with
+  `no_submit_button`.
+- **`submitted: true` means the page moved on.** A toggle that made the box
+  `type=text` read as "the password box is gone". The box is now followed by
+  the mark it was filled through. A page that stays put answers
+  `submitted: false` with `submit_no_effect` (nothing was sent) or
+  `submit_unconfirmed` (a sign-in may have gone out; look before retrying).
+- **It never submits twice.** A rejected or slow sign-in looked like an ignored
+  click, so the trusted click and `requestSubmit` sent it again, up to three
+  times. Those steps now run only when the step before sent no request and left
+  the button idle.
+- **The password is not left readable.** A box that is `type=text` after the
+  submit is set back (`passwordRemasked: true`), or reported when the page will
+  not keep it masked (`passwordVisible: true`).
+
+- **`requestSubmit` never puts the password in the URL.** On a form that signs in
+  from its button's click and has no submit handler, the last step let the
+  browser send a plain GET. That GET is now cancelled.
+
+### Changed
+
+- `APINJ_SUBMIT_FALLBACK_MS=0` still turns the second steps off, but the page is
+  now watched for the default wait instead of reporting `submitted: true`
+  unseen. The worst case is four waits (was two).
+
+### Added
+
+- `bun run verify:live-submit-toggle`: drives the real `login {submit:true}` path
+  against toggle, single-page and stays-put fixtures in a throwaway headless
+  browser.
+
 ## [0.14.0] - 2026-12-04
 
 Fixes #15: fill_email_code/fill_sms_code: support a code-only saved entry for
