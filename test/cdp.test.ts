@@ -100,3 +100,20 @@ test("getLoaderId returns '' when the browser gives no answer, so callers fail c
   const send: Send = (async () => ({})) as Send;
   expect(await getLoaderId(send)).toBe("");
 });
+
+// ── Events: login's submit watches requests on the same connection ───────────
+
+test("events reach listeners until they unsubscribe, and never settle a command", async () => {
+  const d = createDispatcher(() => {}, 15000);
+  const seen: string[] = [];
+  const off = d.send.on!((method, params) => { seen.push(`${method}:${params.type ?? ""}`); });
+  const p = d.send("Runtime.evaluate", {});
+  d.handle(JSON.stringify({ method: "Network.requestWillBeSent", params: { type: "Fetch" } }));
+  d.handle(JSON.stringify({ method: "Page.loadEventFired" }));
+  expect(d.pendingCount()).toBe(1);
+  d.handle(JSON.stringify({ id: 1, result: {} }));
+  await p;
+  off();
+  d.handle(JSON.stringify({ method: "Network.requestWillBeSent", params: {} }));
+  expect(seen).toEqual(["Network.requestWillBeSent:Fetch", "Page.loadEventFired:"]);
+});

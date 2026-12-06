@@ -42,6 +42,7 @@
     "smoke": "bash ./test/install.smoke.sh",
     "verify:live": "bun run ./test/live-check.ts",
     "verify:live-shadow-login": "bun run test/live-shadow-login.ts",
+    "verify:live-submit-toggle": "bun run test/live-submit-toggle.ts",
     "accounts": "bun run ./src/accounts/cli.ts",
     "sibling-hosts": "bun run ./src/sibling-hosts-cli.ts",
     "code-only": "bun run ./src/code-only-cli.ts"

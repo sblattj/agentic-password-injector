@@ -33,11 +33,14 @@ function mkDeps(over: Partial<Deps> & { origin?: string; page?: Input[]; live?: 
   const send: Send = (async (method: string, params: any) => {
     if (method === "Runtime.evaluate") {
       spy.evaluated.push(params.expression);
-      // login submit (src/submit.ts): the click answers the page URL; the "still stuck?" check
-      // answers false, i.e. the page reacted to the click.
-      if (params.expression.includes("b.click();return h")) return { result: { value: "https://x.com/login" } };
-      if (params.expression.includes("location.href!==")) return { result: { value: false } };
-      if (/input\[type=password\]/.test(params.expression)) return { result: { value: true } };
+      // login submit (src/submit.ts): one Sign in button; the click answers its
+      // label; the page then reports that it moved on.
+      if (params.expression.includes("buttons:out")) return { result: { value: {
+        href: "https://x.com/login", hasForm: true,
+        buttons: [{ scope: 0, native: true, submits: true, names: ["Sign in"], hints: "", controlsPassword: false, twoState: false, inField: false, inDocument: true }],
+      } } };
+      if (params.expression.includes("b.click()")) return { result: { value: "Sign in" } };
+      if (params.expression.includes("return 'idle'")) return { result: { value: "moved" } };
       return { result: {} };
     }
     return { result: {} };
@@ -289,13 +292,13 @@ test("submit: a navigation after the password fill means NO submit click", async
     .toEqual({ filled: false, reason: "navigated_during_consent" });
   // The password did land (on the authorised page); the CLICK did not follow it.
   expect(spy0.map((t) => t.value)).toEqual(["alice", PASSWORD]);
-  expect(spy.evaluated.some((e) => /input\[type=password\]/.test(e))).toBe(false);
+  expect(spy.evaluated.some((e) => e.includes("b.click()"))).toBe(false);
 });
 
 test("submit: a still tab DOES submit — the guard above is not vacuous", async () => {
   const { d, spy } = mkDeps();
   expect(await login({ ...ARGS, submit: true }, d)).toEqual({ filled: true, submitted: true, submitVia: "click" });
-  expect(spy.evaluated.some((e) => /input\[type=password\]/.test(e))).toBe(true);
+  expect(spy.evaluated.some((e) => e.includes("b.click()"))).toBe(true);
 });
 
 // ── I3 (entry point): `domain` must be a registrable domain, not a suffix ────
@@ -854,7 +857,9 @@ test("fill_totp honours an explicit selector without probing the DOM", async () 
 test("login reports submitted from the page's own answer", async () => {
   const { d, spy } = mkDeps();
   expect(await login({ ...ARGS, submit: true }, d)).toEqual({ filled: true, submitted: true, submitVia: "click" });
-  expect(spy.evaluated.join(" ")).toContain("input[type=password]");
+  expect(spy.evaluated.filter((e) => e.includes("b.click()"))).toHaveLength(1);
+  // The box is followed by the selector it was filled through, not by its type.
+  expect(spy.evaluated.find((e) => e.includes("return 'idle'"))).toContain(JSON.stringify("#p"));
 });
 
 // ── Registration ─────────────────────────────────────────────────────────────

@@ -23,7 +23,12 @@ export async function resolveTarget(tabId: string) {
   const res = await fetch(`${endpoint.base}/json/list`);
   return parseTargets((await res.json()) as RawTarget[], targetId);
 }
-export type Send = <T = any>(method: string, params?: Record<string, unknown>) => Promise<T>;
+export type CdpListener = (method: string, params: any) => void;
+export interface Send {
+  <T = any>(method: string, params?: Record<string, unknown>): Promise<T>;
+  /** Subscribe to this connection's CDP events; returns the unsubscribe. Absent on a connection with no event stream. */
+  on?: (listener: CdpListener) => () => void;
+}
 
 export interface Dispatcher { send: Send; handle: (raw: string) => void; pendingCount: () => number }
 
@@ -59,10 +64,16 @@ export function createDispatcher(write: (frame: string) => void, timeoutMs: numb
     write(JSON.stringify({ id: myId, method, params }));
   });
 
+  const listeners = new Set<CdpListener>();
+  send.on = (l) => { listeners.add(l); return () => { listeners.delete(l); }; };
+
   const handle = (raw: string) => {
     let m: any;
     try { m = JSON.parse(raw); } catch { return; }
-    if (!m?.id) return;
+    if (!m?.id) {
+      if (typeof m?.method === "string") for (const l of [...listeners]) l(m.method, m.params ?? {});
+      return;
+    }
     const p = settle(m.id);
     if (!p) return;
     m.error ? p.err(new CdpError("cdp_error", m.error.message)) : p.ok(m.result);

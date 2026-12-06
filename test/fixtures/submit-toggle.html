@@ -1,0 +1,84 @@
+<!doctype html><meta charset="utf-8"><title>apinj submit button check</title>
+<style>.field{display:inline-block;position:relative}button{min-width:24px;min-height:24px}</style>
+<body>
+<!--
+  A sign-in form with a show/hide password toggle. ?case= picks the shape; the
+  page reports each toggle click (/eye) and each sign-in (/login) to the test
+  server, so a wrong click or a second submit cannot hide. Made-up values only.
+-->
+<div id="host"></div><div id="state">idle</div>
+<script>
+const CASE = new URLSearchParams(location.search).get('case');
+const ICON = '<svg width="16" height="16"><circle cx="8" cy="8" r="6"/></svg>';
+const SUBMIT = '<button type="submit" id="go">Sign in</button>';
+const eye = (attrs, body = ICON) => `<button id="eye" ${attrs}>${body}</button>`;
+const field = (inner = '') => `<div class="field"><input id="pw" type="password" autocomplete="current-password">${inner}</div>`;
+const LABELLED = eye('type="button" aria-label="Show password"');
+
+const FORMS = {
+  // Toggle shapes. The real button must be picked in every one that has it.
+  'toggle-before': field(LABELLED) + SUBMIT,
+  'toggle-after': field() + SUBMIT + LABELLED,
+  'toggle-nolabel': field(eye('type="button"')) + SUBMIT,
+  'toggle-typeless': field(eye('aria-label="Show password"')) + SUBMIT,
+  'toggle-typesubmit': field(eye('type="submit" aria-label="Show password"')) + SUBMIT,
+  'toggle-text': field() + eye('type="button"', 'Show') + SUBMIT,
+  'toggle-controls': field() + eye('type="button" aria-controls="pw"') + SUBMIT,
+  'toggle-pressed': field() + eye('type="button" aria-pressed="false"') + SUBMIT,
+  'toggle-button-signin': field(LABELLED) + '<button type="button" id="go">Sign in</button>',
+  'toggle-near-submit': `<div class="field"><input id="pw" type="password">${LABELLED}${SUBMIT}</div>`,
+  'toggle-only': field(LABELLED),
+  // Another submit button ahead of a type=button Sign in. Clicking it reports to /eye too.
+  'forgot-first': field() + '<button type="submit" id="wrong">Forgot password</button><button type="button" id="go">Sign in</button>',
+  'provider-first': field() + '<button type="submit" id="wrong">Sign in with Example</button><button type="button" id="go">Log in</button>',
+  // Click-driven form with no submit handler: a native submit would put the password in the URL.
+  'native-get': '<input id="pw" name="password" type="password"><button type="button" id="go">Sign in</button>',
+  // No toggle.
+  'submit-only': field() + SUBMIT,
+  'submit-odd-label': field() + '<button type="submit" id="go">Open my account</button>',
+  'submit-input': field() + '<input type="submit" id="go" value="Enter">',
+};
+const inner = FORMS[CASE] || field() + SUBMIT; // the page-behaviour cases carry no toggle, so each tests one thing
+document.getElementById('host').innerHTML = `<form id="f"><input id="user" type="email" autocomplete="username">${inner}</form>`;
+const $ = (id) => document.getElementById(id);
+const say = (t) => { $('state').textContent = t; };
+
+if ($('eye')) $('eye').addEventListener('click', (e) => {
+  e.preventDefault();
+  fetch('/eye', { method: 'POST', keepalive: true });
+  $('pw').type = $('pw').type === 'password' ? 'text' : 'password';
+  if ($('eye').hasAttribute('aria-label')) $('eye').setAttribute('aria-label', $('pw').type === 'text' ? 'Hide password' : 'Show password');
+});
+
+if ($('wrong')) $('wrong').addEventListener('click', (e) => { e.preventDefault(); fetch('/eye', { method: 'POST', keepalive: true }); });
+
+async function signIn() {
+  say('sent');
+  // Only a length and a match bit leave the page.
+  const p = $('pw').value;
+  const res = fetch('/login?case=' + CASE, { method: 'POST', body: JSON.stringify({ u: $('user').value, len: p.length, match: p === window.__expect }) });
+  if (CASE === 'stays-slow') return;                      // the server holds the answer; the page stays put
+  await res;
+  if (CASE === 'stays-rejected') return say('wrong password');       // form stays filled
+  if (CASE === 'spa') { $('host').innerHTML = '<h1>Welcome</h1>'; return; } // signed in, same URL
+  if (CASE === 'spa-hidden') { $('host').style.display = 'none'; return say('welcome'); } // form kept, hidden
+  if (CASE === 'spa-slow') { setTimeout(() => { $('host').innerHTML = '<h1>Welcome</h1>'; }, 1800); return; }
+  location.href = '/done';
+}
+
+const f = $('f');
+if (CASE !== 'native-get') f.addEventListener('submit', (e) => {
+  e.preventDefault();
+  if (CASE === 'ignores-all') return;                                // nothing ever signs in
+  if (CASE === 'reveals-on-submit') { $('pw').type = 'text'; return; } // the page itself unmasks, then does nothing
+  if (CASE === 'trusted-only') return;                               // the click handler below decides
+  if (CASE === 'request-submit-only') { if (!window.__clicked) signIn(); window.__clicked = false; return; }
+  signIn();
+});
+if ($('go')) $('go').addEventListener('click', (e) => {
+  if (CASE === 'trusted-only') { e.preventDefault(); if (e.isTrusted) signIn(); }
+  if (CASE === 'request-submit-only') e.preventDefault();
+  if (['toggle-button-signin', 'forgot-first', 'provider-first'].includes(CASE)) signIn();
+});
+</script>
+</body>

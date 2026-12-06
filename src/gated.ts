@@ -19,6 +19,10 @@ export interface GateDeps {
 
 export type FillResult = {
   filled: boolean; submitted?: boolean; submitVia?: "click" | "trustedClick" | "requestSubmit"; reason?: string; hint?: string;
+  /** `login` only: the password box was readable (type=text) after the submit and was set back to type=password. */
+  passwordRemasked?: boolean;
+  /** `login` only: the password box is readable and could not be set back. Do not snapshot the page. */
+  passwordVisible?: boolean;
   /** `fill_totp` only: set when the code went to a STORED mapped origin, not the credential's (issue #10). */
   mappedOrigin?: string;
   /** Set when the tab matched a host on the credential's stored sibling list, not its saved origin (issue #12). */

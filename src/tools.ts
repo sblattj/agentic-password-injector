@@ -11,7 +11,7 @@ import { gmailSource } from "./codes/gmail.ts";
 import { messagesSource } from "./codes/messages.ts";
 import type { CodeSource } from "./codes/types.ts";
 import { tabRefReason } from "./endpoints.ts";
-import { submitFallbackMs, submitWithFallback } from "./submit.ts";
+import { submitFallbackMs, submitLogin } from "./submit.ts";
 import { GateAbort, fail, gatedOnOrigin, type FillResult, type Guard } from "./gated.ts";
 import { VISIBLE_FN, detectLoginFields, inspectField, typeIntoField, type TypeOptions } from "./inject.ts";
 import { SECRET_FORMATS, isSecretFormat, shape, type SecretFormat } from "./secret.ts";
@@ -520,20 +520,16 @@ export async function login(args: unknown, d: Deps = REAL_DEPS): Promise<FillRes
       secret = ""; // drop the plaintext the moment the keystrokes are out
     }
 
-    let submitted = false;
     if (submit) {
       // The fill was itself several round-trips; a navigation that lands after
       // the password and before the click would have this `.click()` fire on an
       // attacker document (no secret at risk, but the human authorised a submit
       // on THEIR bank, not a click on whatever replaced it). Guard, then click.
-      // A click the page ignores (no navigation, field still filled) falls back
-      // to form.requestSubmit(button) after APINJ_SUBMIT_FALLBACK_MS (src/submit.ts).
+      // What counts as submitted, and when a second step may run: src/submit.ts.
       await guard();
-      const r = await submitWithFallback(send, guard, d.sleep ?? realSleep, submitFallbackMs());
-      submitted = r.submitted;
-      if (r.submitVia) return { filled: true, submitted, submitVia: r.submitVia };
+      return { filled: true, ...(await submitLogin(send, guard, d.sleep ?? realSleep, submitFallbackMs(), fields.pass)) };
     }
-    return { filled: true, submitted };
+    return { filled: true, submitted: false };
   }, undefined, undefined, { needsPassword: true });
 }
 
@@ -930,12 +926,12 @@ register(
 
 register(
   "login",
-  "Fill username and password into the tab's login form behind a single origin match and one consent prompt, optionally submitting. Returns only {filled, submitted, submitVia?, reason?}.",
+  "Fill username and password into the tab's login form behind a single origin match and one consent prompt, optionally submitting. Returns only {filled, submitted, submitVia?, reason?, hint?, passwordRemasked?, passwordVisible?}. submitted is true only when the page moved on.",
   {
     type: "object",
     properties: {
       ...TAB,
-      submit: { type: "boolean", description: "Click the form's submit button after filling. If the page ignores the click (same URL, password still filled after ~3 s), falls back once to form.requestSubmit(button); submitVia says which one ran" },
+      submit: { type: "boolean", description: "Click the form's sign-in button after filling (never a show-password toggle) and watch the page. submitted:true means the page moved on. Otherwise submitted:false with a reason: no_submit_button (nothing was clicked), submit_no_effect (clicked, nothing happened), submit_unconfirmed (a sign-in may already have gone out: look at the page before trying again, a repeat can lock the account). A second step (trusted click, then requestSubmit) runs only when the one before sent nothing; submitVia says which ran last" },
       events: EVENTS_PROP,
     },
     required: ["tabId", "domain"],
