@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.2] - 2026-12-06
+
+Fixes #17: fill_email_code returns no_code while the emailed code is already in
+the mailbox.
+
+### Fixed
+
+- **A code far below its keyword is found when only blank space is between
+  them.** A code needs a word like "code" within 40 characters, and blank,
+  indented lines in an email's plain-text part counted toward that. They no
+  longer count for a number alone on its line with the keyword before it. Order
+  lines, addresses, phone numbers and codes bound to another site are still
+  refused. Texted codes follow the same rule.
+- **An email whose plain-text part is blank is read from its HTML part.**
+
+### Added
+
+- **`no_code` says which step came up empty.** `detail` is `no_message` (nothing
+  arrived since `since`) or `no_code_in_messages` (messages arrived, none held a
+  code for this site). It never carries message text.
+
 ## [0.14.1] - 2026-12-06
 
 Fixes #16: login submit: clicks a show-password toggle, reports submitted:true,
