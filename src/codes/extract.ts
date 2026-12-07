@@ -36,10 +36,41 @@ function candidates(body: string): Cand[] {
   return out;
 }
 
-function keywordAdjacent(body: string, c: Cand): boolean {
-  const win = body.slice(Math.max(0, c.start - PROXIMITY), c.end + PROXIMITY);
+const hasKeyword = (s: string): boolean => {
   KEYWORD.lastIndex = 0;
-  return KEYWORD.test(win);
+  return KEYWORD.test(s);
+};
+
+/** `body` with each whitespace run as one space, and where every index of `body` lands in it. */
+function squash(body: string): { text: string; at: number[] } {
+  let text = "";
+  const at: number[] = [];
+  for (let i = 0; i < body.length; i++) {
+    const blank = /\s/.test(body[i]!);
+    if (blank && text.endsWith(" ")) { at.push(text.length - 1); continue; }
+    at.push(text.length);
+    text += blank ? " " : body[i]!;
+  }
+  at.push(text.length);
+  return { text, at };
+}
+
+/** Nothing else is on the candidate's line. */
+function aloneOnLine(body: string, c: Cand): boolean {
+  const before = Math.max(body.lastIndexOf("\n", c.start - 1), body.lastIndexOf("\r", c.start - 1)) + 1;
+  const line = c.start === 0 ? "" : body.slice(before, c.start);
+  return line.trim() === "" && body.slice(c.end).split(/[\r\n]/, 1)[0]!.trim() === "";
+}
+
+function keywordAdjacent(body: string, flat: { text: string; at: number[] }, c: Cand): boolean {
+  if (hasKeyword(body.slice(Math.max(0, c.start - PROXIMITY), c.end + PROXIMITY))) return true;
+  // Issue #17: a text/plain part made from an HTML layout can put many blank,
+  // indented lines between "code:" and the code. Blank space does not count
+  // toward the distance, but only for a number alone on its line and a keyword
+  // BEFORE it: an address, an order line or a "sign in" further down must not
+  // come into reach because the space between them was ignored.
+  const start = flat.at[c.start]!;
+  return aloneOnLine(body, c) && hasKeyword(flat.text.slice(Math.max(0, start - PROXIMITY), start));
 }
 
 export function extractCode(body: string, tabHost: string): string | null {
@@ -49,7 +80,8 @@ export function extractCode(body: string, tabHost: string): string | null {
   const all = candidates(body);
   if (all.length === 0) return null;
   const isYear = (c: Cand) => /^(19|20)\d\d$/.test(c.digits);
-  const near = all.filter((c) => keywordAdjacent(body, c));
+  const flat = squash(body);
+  const near = all.filter((c) => keywordAdjacent(body, flat, c));
   const pool = (list: Cand[]) => {
     const better = list.filter((c) => !isYear(c));
     return better.length ? better : list;
@@ -59,13 +91,13 @@ export function extractCode(body: string, tabHost: string): string | null {
   if (near.length) {
     const d = distinct(pool(near));
     if (d.length === 1) return d[0]!;
-    // several keyword-adjacent: take the one closest after a keyword
+    // several keyword-adjacent: take the one closest after a keyword, blank space not counted
     let best: { d: string; dist: number } | null = null;
     for (const c of pool(near)) {
       KEYWORD.lastIndex = 0;
       for (const k of body.matchAll(KEYWORD)) {
         const kEnd = k.index! + k[0].length;
-        const dist = c.start >= kEnd ? c.start - kEnd : k.index! - c.end + 1000;
+        const dist = c.start >= kEnd ? flat.at[c.start]! - flat.at[kEnd]! : flat.at[k.index!]! - flat.at[c.end]! + 1000;
         if (!best || dist < best.dist) best = { d: c.digits, dist };
       }
     }

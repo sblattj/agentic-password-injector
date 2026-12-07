@@ -108,7 +108,7 @@ test("navigation during consent aborts with no keystroke", async () => {
 test("no code before the deadline: no_code, bounded wait, nothing typed", async () => {
   const m = mk({ msgs: [] });
   const r = await fillSmsCode({ ...ARGS, timeoutMs: 6000 }, m.d, m.c);
-  expect(r).toEqual({ filled: false, reason: "no_code" });
+  expect(r).toEqual({ filled: false, reason: "no_code", detail: "no_message" });
   expect(m.slept).toBe(6000);
   expect(m.typed).toHaveLength(0);
 });
@@ -130,19 +130,19 @@ test("timeoutMs is capped at 25 s", async () => {
 test("a message older than since is ignored", async () => {
   const m = mk({ msgs: [{ at: NOW - 5000, sender: SENDER, body: BODY }] });
   const r = await fillSmsCode({ ...ARGS, since: NOW - 1000, timeoutMs: 0 }, m.d, m.c);
-  expect(r).toEqual({ filled: false, reason: "no_code" });
+  expect(r).toEqual({ filled: false, reason: "no_code", detail: "no_message" });
 });
 
 test("a WebOTP line for another host is skipped", async () => {
   const m = mk({ msgs: [{ at: NOW, sender: SENDER, body: `Your code is ${CODE}\n\n@evil.example.net #${CODE}` }] });
   const r = await fillSmsCode({ ...ARGS, timeoutMs: 0 }, m.d, m.c);
-  expect(r).toEqual({ filled: false, reason: "no_code" });
+  expect(r).toEqual({ filled: false, reason: "no_code", detail: "no_code_in_messages" });
   expect(m.typed).toHaveLength(0);
 });
 
 test("a number with no code keyword is never taken", async () => {
   const m = mk({ msgs: [{ at: NOW, sender: SENDER, body: "Your order 4471920 has shipped" }] });
-  expect(await fillSmsCode({ ...ARGS, timeoutMs: 0 }, m.d, m.c)).toEqual({ filled: false, reason: "no_code" });
+  expect(await fillSmsCode({ ...ARGS, timeoutMs: 0 }, m.d, m.c)).toEqual({ filled: false, reason: "no_code", detail: "no_code_in_messages" });
 });
 
 test("source faults map to fixed reasons", async () => {
@@ -241,6 +241,6 @@ test("issue #1: a slow Allow shortens the code wait so the call stays inside the
   // The human takes 20 s to click Allow; the budget is max(timeoutMs, 25 s consent timeout).
   m.c.confirm = async () => { skew += 20_000; return true; };
   const r = await fillSmsCode({ ...ARGS, timeoutMs: 20_000 }, m.d, m.c);
-  expect(r).toEqual({ filled: false, reason: "no_code" });
+  expect(r).toEqual({ filled: false, reason: "no_code", detail: "no_message" });
   expect(m.slept).toBe(5_000); // 25 s budget - 20 s in the dialog, not a fresh 20 s
 });

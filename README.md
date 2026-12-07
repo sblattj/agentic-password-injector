@@ -173,7 +173,7 @@ Common `reason` codes: `origin_mismatch`, `user_denied`, `consent_timeout` (the 
 
 `passkey_register` / `passkey_login` add: `invalid_name`, `invalid_origin`, `bad_name`, `name_required`, `exists`, `tab_not_visible`, `no_trigger`, `timeout` (a credential for a foreign rpId is never saved or used); `passkey_login` can return `{ used: true, reason: "sign_count_not_saved" }` when sign-in worked but the new count could not be written back.
 
-`fill_sms_code` / `fill_email_code` add: `no_code` (nothing arrived in time), `messages_access_denied`, `email_source_unavailable`, `email_source_error`, `source_error`.
+`fill_sms_code` / `fill_email_code` add: `no_code` (no code in time; `detail` says which step came up empty: `no_message`, no message since `since` in a mailbox that could be read, or `no_code_in_messages`, messages arrived but none held a code for this site), `messages_access_denied`, `email_source_unavailable`, `email_source_error`, `source_error`.
 
 `save_totp` returns: `invalid_name`, `invalid_origin`, `invalid_account`, `exists` (delete the old seed by hand; there is no replace), `origin_mismatch`, `user_denied`, `no_seed_field`, `no_seed` (point `selector` at the element holding only the key), `seed_unsupported` (an `otpauth://` URI with SHA-256/512, 8 digits or a non-30 s period), `qr_unsupported`, `verify_failed`, `vault_locked`, `vault_error`, `tab_unavailable`. A `confirm` that could not type reports `confirmTyped: false` with `confirmReason` (`no_otp_field`, `navigated_during_consent`, `confirm_failed`); the seed is saved either way.
 

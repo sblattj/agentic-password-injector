@@ -784,6 +784,7 @@ async function fillCode(kind: "sms" | "email", args: unknown, d: Deps, c: CodeDe
     catch (e) { return sourceFail((e as CdpError)?.code); }
 
     let code: string | null = null;
+    let sawMessage = false; // on any poll
     const deadline = Math.min(c.now() + wait, callDeadline);
     for (;;) {
       let msgs;
@@ -792,12 +793,14 @@ async function fillCode(kind: "sms" | "email", args: unknown, d: Deps, c: CodeDe
       // Newest first: the first message carrying a code for this host wins.
       for (const m of msgs) {
         if (m.at < since) continue;
+        sawMessage = true;
         code = extractCode(m.body, host);
         if (code) break;
       }
       msgs = null;
       if (code) break;
-      if (c.now() >= deadline) return fail("no_code");
+      // `detail` is one of two fixed words, never anything from a message.
+      if (c.now() >= deadline) return { ...fail("no_code"), detail: sawMessage ? "no_code_in_messages" : "no_message" };
       await c.sleep(Math.max(0, Math.min(CODE_POLL_MS, deadline - c.now())));
     }
 
@@ -1024,7 +1027,7 @@ register(
   "fill_sms_code",
   "Wait (bounded) for the newest one-time code that arrived by text message (macOS Messages) since <since>, and " +
   "type it into the one-time-code field, after an origin match against a saved credential for <domain> (a " +
-  "code-only entry from apinj-code-only counts) and consent. Needs Full Disk Access for the process running this server. Returns only {filled, reason?}; never " +
+  "code-only entry from apinj-code-only counts) and consent. Needs Full Disk Access for the process running this server. Returns only {filled, reason?, detail?}; never " +
   "the code, the message, or the sender.",
   { type: "object", properties: CODE_PROPS, required: ["tabId", "domain"], additionalProperties: false },
   (args) => fillSmsCode(args),
@@ -1035,7 +1038,7 @@ register(
   "Wait (bounded) for the newest one-time code that arrived by email since <since>, and type it into the " +
   "one-time-code field, after an origin match against a saved credential for <domain> (a code-only entry from " +
   "apinj-code-only counts, for sites with no password) and consent. The email " +
-  "source is Gmail via OAuth token files named by APINJ_GMAIL_TOKEN_FILE (one per inbox, ':'-joined; all are read). Returns only {filled, reason?}; " +
+  "source is Gmail via OAuth token files named by APINJ_GMAIL_TOKEN_FILE (one per inbox, ':'-joined; all are read). Returns only {filled, reason?, detail?}; " +
   "never the code, the message, or the sender.",
   { type: "object", properties: CODE_PROPS, required: ["tabId", "domain"], additionalProperties: false },
   (args) => fillEmailCode(args),

@@ -19,6 +19,8 @@ export interface GateDeps {
 
 export type FillResult = {
   filled: boolean; submitted?: boolean; submitVia?: "click" | "trustedClick" | "requestSubmit"; reason?: string; hint?: string;
+  /** `no_code` only: which step came up empty (issue #17). One of two fixed words, never message text. */
+  detail?: "no_message" | "no_code_in_messages";
   /** `login` only: the password box was readable (type=text) after the submit and was set back to type=password. */
   passwordRemasked?: boolean;
   /** `login` only: the password box is readable and could not be set back. Do not snapshot the page. */

@@ -132,7 +132,7 @@ export function gmailSource(
         const hdr = (n: string) =>
           payload.headers?.find((h) => h.name.toLowerCase() === n)?.value ?? "";
         let text = findPart(payload, "text/plain");
-        if (text === null) {
+        if (text === null || !text.trim()) {
           const html = findPart(payload, "text/html");
           text = html === null ? "" : stripHtml(html);
         }
