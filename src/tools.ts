@@ -13,6 +13,7 @@ import type { CodeSource } from "./codes/types.ts";
 import { tabRefReason } from "./endpoints.ts";
 import { submitFallbackMs, submitLogin } from "./submit.ts";
 import { GateAbort, fail, gatedOnOrigin, type FillResult, type Guard } from "./gated.ts";
+import { drawHiddenForm, type HiddenFormReport } from "./hiddenForm.ts";
 import { VISIBLE_FN, detectLoginFields, inspectField, typeIntoField, type TypeOptions } from "./inject.ts";
 import { SECRET_FORMATS, isSecretFormat, shape, type SecretFormat } from "./secret.ts";
 import { totpCode } from "./totp.ts";
@@ -68,6 +69,12 @@ export interface Deps {
   log?: (line: string) => void;
   /** Waits between submit checks (login's requestSubmit fallback). Defaults to a real timer. */
   sleep?: (ms: number) => Promise<void>;
+  /**
+   * A hidden tab whose sign-in page drew nothing: emulate focus briefly so it
+   * draws (src/hiddenForm.ts). Optional so older test doubles keep the old
+   * behaviour; undefined back means the page was not hidden and blank.
+   */
+  drawHiddenForm?: (send: Send) => Promise<HiddenFormReport | undefined>;
 }
 
 const realSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -92,6 +99,7 @@ export const REAL_DEPS: Deps = {
   keychainTotpEntry: (name) => keychainTotpEntry(name),
   siblingHosts: (savedOrigin) => keychainSiblingHosts(savedOrigin),
   log: (line) => console.error(line),
+  drawHiddenForm: (send) => drawHiddenForm(send),
 };
 
 // ── Shapes ───────────────────────────────────────────────────────────────────
@@ -462,29 +470,32 @@ export async function fillCredential(args: unknown, d: Deps = REAL_DEPS): Promis
   const events = Boolean(a.events);
 
   return gated(d, (args ?? {}) as any, async (send, cred, guard) => {
-    const fields = await d.detectLoginFields(send);
-
     // Gate on the REQUESTED field only. Identifier-first flows (Google, Microsoft)
     // show a username box with no password field on the page yet — demanding a
     // password field here would break the exact case per-field filling exists for.
     if (field === "username") {
-      // detectLoginFields anchors on the password input, so it yields nothing at
-      // all on an identifier-first page; probe for the username box directly.
-      let sel = fields.user ?? null;
-      if (!sel) sel = chooseUsernameField(await d.probeFields(send, USER_ATTR, nextToken("user")));
-      // Issue #14: a username-first page whose only box lives in an OPEN shadow
-      // root (a design-system `<x-input>`). Light DOM first, as before; only when
-      // it yields no answer does the probe cross open roots, with the same
-      // chooser, so a lone unlabelled box still needs to be the sole candidate.
-      if (!sel) sel = chooseUsernameField(await d.probeFields(send, USER_ATTR, nextToken("user"), { deep: true }));
-      if (!sel) return fail("no_username_field");
+      const { found: sel, hint } = await findOnHiddenPage(send, d, async () => {
+        const fields = await d.detectLoginFields(send);
+        // detectLoginFields anchors on the password input, so it yields nothing at
+        // all on an identifier-first page; probe for the username box directly.
+        let s = fields.user ?? null;
+        if (!s) s = chooseUsernameField(await d.probeFields(send, USER_ATTR, nextToken("user")));
+        // Issue #14: a username-first page whose only box lives in an OPEN shadow
+        // root (a design-system `<x-input>`). Light DOM first, as before; only when
+        // it yields no answer does the probe cross open roots, with the same
+        // chooser, so a lone unlabelled box still needs to be the sole candidate.
+        if (!s) s = chooseUsernameField(await d.probeFields(send, USER_ATTR, nextToken("user"), { deep: true }));
+        return s;
+      });
+      if (!sel) return failWithHint("no_username_field", hint);
       await guard();
       await d.typeIntoField(send, sel, cred.username, guard, { events });
       return { filled: true };
     }
 
-    if (fields.ambiguous) return fail("ambiguous_password_field");
-    if (!fields.pass) return fail("no_password_field");
+    const { found: fields, hint } = await findOnHiddenPage(send, d, () => detectPasswordForm(send, d));
+    if (fields?.ambiguous) return fail("ambiguous_password_field");
+    if (!fields?.pass) return failWithHint("no_password_field", hint);
     let secret: string;
     try { secret = cred.getSecret(); } catch (e) { return fail(secretFailReason(e)); }
     try {
@@ -495,15 +506,39 @@ export async function fillCredential(args: unknown, d: Deps = REAL_DEPS): Promis
   }, undefined, undefined, { needsPassword: field === "password" });
 }
 
+// ── hidden tab, blank page ───────────────────────────────────────────────────
+/**
+ * Find a field; when there is none and the tab is hidden with a blank page, let
+ * `drawHiddenForm` emulate focus for a moment and find once more. A miss after
+ * that carries the hint (cause and fix), so the caller sees why, not just
+ * `no_password_field`. A page that is not hidden and blank costs one probe.
+ */
+async function findOnHiddenPage<T>(send: Send, d: Deps, find: () => Promise<T | null>): Promise<{ found: T | null; hint?: string }> {
+  const first = await find();
+  if (first !== null || !d.drawHiddenForm) return { found: first };
+  const report = await d.drawHiddenForm(send).catch(() => undefined);
+  if (!report) return { found: null };
+  const again = report.drawn ? await find() : null;
+  return again !== null ? { found: again } : { found: null, hint: report.hint };
+}
+
+/** Detection for the password paths: a miss is null, an ambiguity is an answer (it must refuse, not retry). */
+async function detectPasswordForm(send: Send, d: Deps) {
+  const f = await d.detectLoginFields(send);
+  return f.pass || f.ambiguous ? f : null;
+}
+
+const failWithHint = (reason: string, hint?: string): FillResult => (hint ? { ...fail(reason), hint } : fail(reason));
+
 // ── login ────────────────────────────────────────────────────────────────────
 /** One origin check, ONE consent dialog, then username + password + optional submit. */
 export async function login(args: unknown, d: Deps = REAL_DEPS): Promise<FillResult> {
   const submit = Boolean((args as { submit?: unknown } | null)?.submit);
   const events = Boolean((args as { events?: unknown } | null)?.events);
   return gated(d, (args ?? {}) as any, async (send, cred, guard) => {
-    const fields = await d.detectLoginFields(send);
-    if (fields.ambiguous) return fail("ambiguous_password_field");
-    if (!fields.pass) return fail("no_password_field");
+    const { found: fields, hint } = await findOnHiddenPage(send, d, () => detectPasswordForm(send, d));
+    if (fields?.ambiguous) return fail("ambiguous_password_field");
+    if (!fields?.pass) return failWithHint("no_password_field", hint);
 
     let secret: string;
     try { secret = cred.getSecret(); } catch (e) { return fail(secretFailReason(e)); }

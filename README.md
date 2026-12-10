@@ -165,6 +165,7 @@ With `CDP_ENDPOINTS` set, a `tabId` of `endpoint:<name>/<targetId>` reaches anot
   - **It never submits twice.** The tab's requests are watched from before the click (method and type only, never a body). Once anything that could be the sign-in has gone out, or the button went busy, no further step runs. A page that posts analytics by `fetch` on the click therefore gets no second step and answers `submit_unconfirmed`. Beacons are ignored.
   - **The password is not left readable.** If the box is `type=text` afterwards it is set back to `type=password` and the result says `passwordRemasked: true`. `passwordVisible: true` means the page would not let it stay masked: do not snapshot that page.
   - **Timing.** `APINJ_SUBMIT_FALLBACK_MS=0` turns the second steps off; the page is still watched, for the default wait. The worst case is four waits, so keep the value at or under a quarter of your gateway's tool timeout.
+- **A sign-in page that draws nothing in a hidden tab.** Some identity-provider login pages render their form only while the tab is visible, so in a background tab the page stays blank. When `login` or `fill_credential` find no field and the tab is hidden with no form controls and next to no text, they turn on focus emulation for that page only (`Emulation.setFocusEmulationEnabled`, up to 1.5 s; no tab or window is raised), detect again, and turn it off. The form stays drawn and the fill goes ahead. If it still finds nothing, the `no_password_field` / `no_username_field` result carries a `hint` with the cause and the fix: show the tab (`select_page {focus:true}` in cdp-toolkit) and retry.
 - `events` fires a synthetic `keydown`/`keypress`/`keyup`/`change` burst after the insert. `Input.insertText` fires native `beforeinput`/`input` but **no keyboard events**, so a validator wired to `keyup` shows "criteria not met" against a value that is actually correct. Opt-in, because synthesising key events makes the page believe a human typed.
 
 Common `reason` codes: `origin_mismatch`, `user_denied`, `consent_timeout` (the dialog gave up), `request_cancelled` (the caller cancelled or disconnected before the keystroke), `navigated_during_consent`, `no_origin_binding`, `no_password` (a code-only entry on a password path), `not_found`, `vault_locked`, `vault_error`, `focus_lost`, `ambiguous_password_field`, `no_password_field`, `no_username_field`, `no_otp_field`, `no_submit_button`, `submit_no_effect`, `submit_unconfirmed`, `no_totp`, `bad_domain`, `tab_unavailable`, `unknown_endpoint`, `endpoint_read_only`, `endpoint_config_error`.
@@ -420,6 +421,13 @@ bun run verify:live-shadow-login
 # that stay put (issue #16): the toggle is never clicked, never two sign-ins.
 # Same kind of throwaway browser.
 bun run verify:live-submit-toggle
+
+# login and fill_credential in BACKGROUND tabs on a page that draws its form only
+# while visible: fills after a brief focus emulation; a page that never draws gets
+# the hint. Needs a headless Chromium that keeps background tabs hidden (a
+# Playwright headless shell reports them visible): set APINJ_LIVE_BROWSER to one,
+# e.g. a Chrome or Helium binary. Same throwaway port and profile, never 9222.
+APINJ_LIVE_BROWSER=<chromium binary> bun run verify:live-hidden-tab-login
 ```
 
 `test/live-check.ts` earns its place: the unit suites drive those expressions against a shim,
