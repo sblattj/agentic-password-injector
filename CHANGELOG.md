@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.4] - 2026-12-10
+
+### Fixed
+
+- **`login` and `fill_credential` work on a sign-in page that draws nothing in a
+  hidden tab.** Some identity-provider login pages render their form only while
+  the tab is visible, so in a background tab the page stayed blank and the tools
+  refused with `no_password_field` / `no_username_field`, with nothing saying why.
+  Now, when no field is found and the tab is hidden with no form controls and next
+  to no text, focus emulation is turned on for that page only
+  (`Emulation.setFocusEmulationEnabled`, up to 1.5 s; no tab or window is raised),
+  detection runs again, and the emulation is turned off. The form stays drawn and
+  the fill goes ahead. A page that still shows nothing gets the same reason plus a
+  `hint`: show the tab (`select_page {focus:true}`) and retry. Visible pages and
+  hidden pages that already have fields are untouched. New live check:
+  `bun run verify:live-hidden-tab-login`.
+
 ## [0.14.3] - 2026-12-10
 
 Fixes #18: apinj-accounts usage counts one login twice when two HOMEs hold it.

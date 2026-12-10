@@ -426,7 +426,7 @@ bun run verify:live-submit-toggle
 # while visible: fills after a brief focus emulation; a page that never draws gets
 # the hint. Needs a headless Chromium that keeps background tabs hidden (a
 # Playwright headless shell reports them visible): set APINJ_LIVE_BROWSER to one,
-# e.g. a Chrome or Helium binary. Same throwaway port and profile, never 9222.
+# e.g. a Helium binary (measured there). Same throwaway port and profile, never 9222.
 APINJ_LIVE_BROWSER=<chromium binary> bun run verify:live-hidden-tab-login
 ```
 

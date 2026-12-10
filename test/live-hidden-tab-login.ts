@@ -14,7 +14,7 @@
 // on its own port and profile, and kills it on exit. The browser must keep
 // background tabs hidden: a Playwright headless shell reports them "visible", so
 // the "hidden and blank" check fails there; point APINJ_LIVE_BROWSER at a
-// headless Chrome or Helium binary instead. It never touches 9222. No
+// headless Helium binary instead (measured there). It never touches 9222. No
 // secret is involved: the password is a sentinel and the credential is a stub.
 //
 //   bun run test/live-hidden-tab-login.ts
