@@ -512,3 +512,80 @@ test("drive: with describe, each IdP page kind is logged once with its ways out"
   expect(n).toBe(1);
   expect(logs).toContain(`page password on ${SIGNIN}: {"links":["Forgot my password"]}`);
 });
+
+// ── two HOMEs holding one login (a swap made by another tool) ───────────────
+
+/** Runs the real CLI with a fake kiro-cli that answers from files in the HOME it runs under. */
+function sameLoginFixture() {
+  const { spawnSync } = require("node:child_process") as typeof import("node:child_process");
+  const { mkdirSync, writeFileSync, chmodSync } = require("node:fs") as typeof import("node:fs");
+  const dir = mkdtempSync(join(tmpdir(), "apinj-same-login-"));
+  const bin = join(dir, "kiro-cli");
+  writeFileSync(bin, `#!/bin/sh\ncase "$1" in\n  whoami) cat "$HOME/who.txt" ;;\n  chat) cat "$HOME/usage.txt" ;;\nesac\n`);
+  chmodSync(bin, 0o755);
+  const homes: Record<string, string> = {};
+  const who = (email: string) =>
+    `Logged in with IAM Identity Center (https://example.awsapps.com/start)\nEmail: ${email}\n\nProfile:\nfake-profile\narn:aws:codewhisperer:us-east-1:000000000000:profile/FAKE\n`;
+  const usageTxt = (used: number) => `Estimated Usage | resets on 2027-01-01 | KIRO POWER\nCredits (${used} of 10000 covered in plan)\n`;
+  for (const [name, email, used] of [["me", "svc@example.com", 1841], ["svc", "svc@example.com", 1841], ["other", "other@example.com", 9000]] as const) {
+    const h = join(dir, name);
+    mkdirSync(join(h, "Library"), { recursive: true });
+    writeFileSync(join(h, "who.txt"), who(email));
+    writeFileSync(join(h, "usage.txt"), usageTxt(used));
+    homes[name] = h;
+  }
+  const cfg = join(dir, "accounts.json");
+  // "me" is pinned; another tool has swapped svc's login into its HOME
+  save({ version: 1, active: "me", accounts: {
+    me: { tool: "kiro", home: homes.me!, pinned: true },
+    svc: { tool: "kiro", home: homes.svc! },
+    other: { tool: "kiro", home: homes.other! },
+  } }, cfg);
+  const run = (...args: string[]) => {
+    const r = spawnSync("bun", [join(import.meta.dir, "..", "src", "accounts", "cli.ts"), ...args], {
+      encoding: "utf8",
+      env: { ...process.env, APINJ_ACCOUNTS_CONFIG: cfg, APINJ_ACCOUNTS_DATA: join(dir, "data"), APINJ_KIRO_CLI: bin, APINJ_ACCOUNT: "" },
+    });
+    return { code: r.status, out: r.stdout, err: r.stderr };
+  };
+  return { run, cfg };
+}
+
+test("usage: two HOMEs holding the same login are one account, flagged and counted once", () => {
+  const { run } = sameLoginFixture();
+  const r = run("usage", "--json");
+  expect(r.code).toBe(0);
+  const j = JSON.parse(r.out) as { accounts: { name: string; email?: string; sameAs?: string; usage: unknown }[]; best: string | null };
+  const me = j.accounts.find((a) => a.name === "me")!;
+  const svc = j.accounts.find((a) => a.name === "svc")!;
+  expect(me.email).toBe("svc@example.com");
+  expect(me.sameAs).toBe("svc"); // the pinned HOME is the one flagged, the account's own HOME keeps the name
+  expect(svc.sameAs).toBeUndefined();
+  expect(me.usage).toBeNull(); // not counted a second time
+  const text = run("usage");
+  expect(text.out).toMatch(/me\s+same login as svc/);
+  expect(text.out.match(/8159\.00 left/g)?.length).toBe(1);
+});
+
+test("best and swap --best never pick a HOME that holds another account's login", () => {
+  const { run, cfg } = sameLoginFixture();
+  // make the duplicated login the one with the most credits left
+  expect(run("best").code).toBe(0);
+  expect(load(cfg).active).toBe("svc");
+});
+
+test("ls: names the account whose login a HOME holds", () => {
+  const { run } = sameLoginFixture();
+  const r = run("ls");
+  expect(r.code).toBe(0);
+  expect(r.out).toMatch(/me\s+logged in as svc@example\.com \(same login as svc\)/);
+  const j = JSON.parse(run("ls", "--json").out) as { name: string; sameAs?: string }[];
+  expect(j.find((x) => x.name === "me")!.sameAs).toBe("svc");
+});
+
+test("bestOf: skips rows marked as the same login as another", () => {
+  expect(bestOf([
+    { name: "me", loggedIn: true, usage: { used: 0, limit: 10000, left: 10000 }, sameAs: "svc" },
+    { name: "svc", loggedIn: true, usage: { used: 100, limit: 10000, left: 9900 } },
+  ])).toBe("svc");
+});

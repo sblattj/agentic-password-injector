@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.3] - 2026-12-10
+
+Fixes #18: apinj-accounts usage counts one login twice when two HOMEs hold it.
+
+### Fixed
+
+- **`apinj-accounts usage` counts one login once when two HOMEs hold it.**
+  After another tool swaps a login inside one HOME (`macsub kiro swap` on the
+  real HOME), the pinned `me` can hold the same login as `svc`. `usage` listed
+  both with the same credits and `best` could pick either. Now `ls`, `usage`
+  and `best` group HOMEs by the email `whoami` reports: the account with its
+  own HOME keeps the name, the other is shown as `same login as svc` (its
+  email in `--json` as `email` and `sameAs`), its credits are not read again,
+  and `best` never picks it.
+
 ## [0.14.2] - 2026-12-06
 
 Fixes #17: fill_email_code returns no_code while the emailed code is already in

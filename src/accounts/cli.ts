@@ -61,18 +61,50 @@ function fmtUsage(u: Usage | null): string {
   return u ? `${u.left.toFixed(2)} left of ${u.limit} (${u.used.toFixed(2)} used${u.plan ? `, ${u.plan}` : ""}${u.resets ? `, resets ${u.resets}` : ""})` : "credits unreadable";
 }
 
-export function bestOf(rows: { name: string; usage: Usage | null; loggedIn: boolean }[]): string | null {
-  const ok = rows.filter((r) => r.loggedIn && r.usage);
+export function bestOf(rows: { name: string; usage: Usage | null; loggedIn: boolean; sameAs?: string }[]): string | null {
+  const ok = rows.filter((r) => r.loggedIn && r.usage && !r.sameAs);
   ok.sort((a, b) => b.usage!.left - a.usage!.left);
   return ok[0]?.name ?? null;
 }
 
+/**
+ * HOMEs that hold the same login. A tool that swaps logins inside one HOME
+ * (macsub kiro swap on the real HOME, say) can leave a pinned HOME holding the
+ * login of an account that has its own HOME. Rows are grouped by the email
+ * whoami reports; in each group one row keeps the name (the first non-pinned
+ * one, else the first) and the rest get `sameAs` = that name. Rows with no
+ * email are never grouped.
+ */
+export function markSameLogin<T extends { name: string; loggedIn: boolean; email?: string | null; pinned?: boolean }>(
+  rows: T[],
+): (T & { sameAs?: string })[] {
+  const groups = new Map<string, T[]>();
+  for (const r of rows) {
+    if (!r.loggedIn || !r.email) continue;
+    const k = r.email.toLowerCase();
+    groups.set(k, [...(groups.get(k) ?? []), r]);
+  }
+  const sameAs = new Map<string, string>();
+  for (const g of groups.values()) {
+    if (g.length < 2) continue;
+    const keep = g.find((r) => !r.pinned) ?? g[0]!;
+    for (const r of g) if (r !== keep) sameAs.set(r.name, keep.name);
+  }
+  return rows.map((r) => (sameAs.has(r.name) ? { ...r, sameAs: sameAs.get(r.name)! } : r));
+}
+
 function usageRows(r: Registry, names: string[]) {
-  return names.map((name) => {
-    const home = homeOf(r.accounts[name]!);
+  // whoami every account first: a HOME holding another account's login is not read twice
+  const ids = markSameLogin(Object.keys(r.accounts).map((name) => {
+    const a = r.accounts[name]!;
+    const home = homeOf(a);
     const w = whoami(home);
-    return { name, home, loggedIn: w.loggedIn, email: w.email, usage: w.loggedIn ? usage(home) : null };
-  });
+    return { name, home, pinned: !!a.pinned, loggedIn: w.loggedIn, email: w.email };
+  }));
+  return ids.filter((x) => names.includes(x.name)).map(({ pinned: _p, ...x }) => ({
+    ...x,
+    usage: x.loggedIn && !x.sameAs ? usage(x.home) : null,
+  }));
 }
 
 async function main(argv: string[]): Promise<number> {
@@ -122,18 +154,18 @@ async function main(argv: string[]): Promise<number> {
       return 0;
     }
     case "ls": {
-      const rows = await Promise.all(Object.entries(r.accounts).map(async ([name, a]) => {
+      const rows = markSameLogin(await Promise.all(Object.entries(r.accounts).map(async ([name, a]) => {
         const home = homeOf(a);
         const w = whoami(home);
         const entry = a.login?.credential;
         const cred = entry ? await keychainLookup(entry).catch(() => null) : null;
         return { name, active: r.active === name, pinned: !!a.pinned, home, loggedIn: w.loggedIn, email: w.email ?? null,
           credential: entry ?? null, credentialSaved: !!cred };
-      }));
+      })));
       if (json) { out(JSON.stringify(rows, null, 2)); return 0; }
       for (const x of rows)
         out(`${x.active ? "*" : " "} ${x.name.padEnd(12)} ${x.loggedIn ? `logged in as ${x.email ?? "?"}` : "not logged in"}` +
-          `${x.pinned ? "  [pinned]" : ""}  cred ${x.credential ?? "-"}${x.credential && !x.credentialSaved ? " (not saved)" : ""}  HOME=${x.home}`);
+          `${x.sameAs ? ` (same login as ${x.sameAs})` : ""}${x.pinned ? "  [pinned]" : ""}  cred ${x.credential ?? "-"}${x.credential && !x.credentialSaved ? " (not saved)" : ""}  HOME=${x.home}`);
       if (!rows.length) out("no accounts (apinj-accounts add <name>)");
       return 0;
     }
@@ -142,7 +174,8 @@ async function main(argv: string[]): Promise<number> {
       const rows = usageRows(r, names);
       const best = bestOf(rows);
       if (json) { out(JSON.stringify({ accounts: rows, best }, null, 2)); return 0; }
-      for (const x of rows) out(`${x.name.padEnd(12)} ${x.loggedIn ? fmtUsage(x.usage) : "not logged in"}`);
+      for (const x of rows)
+        out(`${x.name.padEnd(12)} ${!x.loggedIn ? "not logged in" : x.sameAs ? `same login as ${x.sameAs} (${x.email}), counted there` : fmtUsage(x.usage)}`);
       if (best) out(`best: ${best}`);
       return 0;
     }

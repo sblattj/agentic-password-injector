@@ -391,6 +391,12 @@ How it stays safe:
   the device-approval origin (`drive`, `src/accounts/drive.ts`).
 - **Pinned means untouched.** A pinned account is never logged in or out by
   this tool, and no other account may use its HOME or your real HOME.
+- **One login, counted once.** A tool that swaps logins inside one HOME (for
+  example `macsub kiro swap` on your real HOME) can leave the pinned `me`
+  holding the same login as `svc`. `ls`, `usage` and `best` ask `whoami` in
+  every HOME, mark a HOME whose email matches another account's as `same login
+  as svc` (the account with its own HOME keeps the name), read its credits only
+  once, and never pick it as best.
 
 ## Development
 
