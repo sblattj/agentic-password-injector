@@ -17,11 +17,17 @@ import type { Send } from "./cdp.ts";
  * to "hidden" and the form STAYED drawn. No tab or window moved.
  *
  * THE FLOW. Only after detection found no field. Probe: the main document is
- * "hidden", has no form control and next to no text (a content page is left alone).
- * Then emulate focus on this page only, wait for a control to appear, and switch the
- * emulation back off, whatever happened. The caller then detects again. A visible
- * page, or a hidden page that already has controls, returns undefined: nothing
- * happens and nothing is reported.
+ * "hidden". Then emulate focus on this page only, wait for the count of form
+ * controls to GROW, and switch the emulation back off, whatever happened. The
+ * caller then detects again. A visible page returns undefined: nothing happens and
+ * nothing is reported.
+ *
+ * Issue #19: an earlier version also required the hidden page to have NO controls
+ * and under 300 characters of text. A real site's sign-in shell already shows its
+ * header, footer and a menu button before the form draws, so that page was taken
+ * for a content page, never drawn, and the username box was never found. The
+ * caller only gets here after its field search failed on an origin-matched tab,
+ * so a short, switched-off-again emulation is the cheaper mistake.
  *
  * Identity-provider neutral: nothing here looks at a host name.
  */
@@ -33,9 +39,6 @@ export interface HiddenFormProbe {
   /** Length of the body's text, trimmed and capped. */
   textLength: number;
 }
-
-/** A hidden page with more text than this is a content page, not a sign-in page waiting to draw. */
-export const BLANK_TEXT_MAX = 300;
 
 /** How long to wait for a control while focus is emulated (the measured draw took a few ms). */
 export const HIDDEN_FORM_WAIT_MS = 1_500;
@@ -50,15 +53,15 @@ export const HIDDEN_FORM_PROBE_EXPRESSION =
 
 /** What happened, when the page was hidden and blank. Never carries page text. */
 export interface HiddenFormReport {
-  /** Form controls showed up under focus emulation and were still there after it was switched off. */
+  /** New form controls showed up under focus emulation and were still there after it was switched off. */
   drawn: boolean;
   /** Fixed text for the tool result: the cause and the fix. */
   hint: string;
 }
 
 const CAUSE =
-  "This tab is hidden (document.visibilityState \"hidden\") and its page had drawn no form controls: " +
-  "some sign-in pages only draw while the tab is visible.";
+  "This tab is hidden (document.visibilityState \"hidden\") and the field was not on the page: " +
+  "some sign-in pages only draw their form while the tab is visible.";
 
 /** The fix, phrased for cdp-toolkit, the browser driver this server is used beside. */
 export const SHOW_THE_TAB =
@@ -68,7 +71,7 @@ export const HIDDEN_FORM_HINTS = {
   /** Emulation drew a form, but not the field that was asked for. */
   drawn: `${CAUSE} Focus was emulated for a moment and the page drew, but not the field asked for. ${SHOW_THE_TAB}`,
   /** Emulation drew nothing, or what it drew went away again. */
-  notDrawn: `${CAUSE} Focus was emulated for a moment and it still drew nothing. ${SHOW_THE_TAB}`,
+  notDrawn: `${CAUSE} Focus was emulated for a moment and it drew nothing new. ${SHOW_THE_TAB}`,
 } as const;
 
 export interface DrawHiddenFormOptions {
@@ -92,9 +95,9 @@ async function probe(send: Send): Promise<HiddenFormProbe | undefined> {
 }
 
 /**
- * When the page is hidden and blank, emulate focus briefly so it draws, then switch
- * the emulation back off. Returns undefined when the page is not hidden and blank
- * (nothing was done). Never throws.
+ * When the page is hidden, emulate focus briefly so it draws, then switch the
+ * emulation back off. `drawn` means the control count grew and stayed grown.
+ * Returns undefined when the page is not hidden (nothing was done). Never throws.
  */
 export async function drawHiddenForm(send: Send, o: DrawHiddenFormOptions = {}): Promise<HiddenFormReport | undefined> {
   const now = o.now ?? Date.now;
@@ -103,7 +106,8 @@ export async function drawHiddenForm(send: Send, o: DrawHiddenFormOptions = {}):
   const pollMs = o.pollMs ?? 50;
 
   const first = await probe(send);
-  if (!first || first.visibility !== "hidden" || first.controls > 0 || (first.textLength ?? 0) > BLANK_TEXT_MAX) return undefined;
+  if (!first || first.visibility !== "hidden") return undefined;
+  const base = first.controls;
 
   let drew = false;
   let emulated = false;
@@ -113,7 +117,7 @@ export async function drawHiddenForm(send: Send, o: DrawHiddenFormOptions = {}):
     const until = now() + waitMs;
     for (;;) {
       const p = await probe(send);
-      if (p && p.controls > 0) { drew = true; break; }
+      if (p && p.controls > base) { drew = true; break; }
       if (now() >= until) break;
       await sleep(pollMs);
     }
@@ -124,7 +128,7 @@ export async function drawHiddenForm(send: Send, o: DrawHiddenFormOptions = {}):
   }
   if (drew) {
     const p = await probe(send);
-    drew = !!p && p.controls > 0;
+    drew = !!p && p.controls > base;
   }
   return { drawn: drew, hint: drew ? HIDDEN_FORM_HINTS.drawn : HIDDEN_FORM_HINTS.notDrawn };
 }

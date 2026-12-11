@@ -92,7 +92,7 @@ test("sibling hosts (0.13.0 rules) apply: a listed host fills, an unlisted one d
   const ok = deps({ tab: "https://login.example.com", siblings: ["login.example.com"] });
   expect(await fillEmailCode(ARGS, ok.d, ok.c)).toEqual({ filled: true, siblingHost: "login.example.com" });
   const no = deps({ tab: "https://other.example.com", siblings: ["login.example.com"] });
-  expect(await fillEmailCode(ARGS, no.d, no.c)).toEqual({ filled: false, reason: "origin_mismatch" });
+  expect(await fillEmailCode(ARGS, no.d, no.c)).toMatchObject({ filled: false, reason: "origin_mismatch", hint: expect.stringContaining("apinj-sibling-hosts set") });
 });
 
 // ── Password paths refuse it cleanly, before any connection or prompt ────────

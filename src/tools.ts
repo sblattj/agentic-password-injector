@@ -22,7 +22,7 @@ import {
   isCodeOnly, isStorablePassword, isStorableUsername, keychainExisting, keychainHasTotp, keychainSecret, keychainStore,
   keychainSiblingHosts, keychainTotpEntry, keychainTotpSeed, type NewCredential, type SecretEntry,
 } from "./vault/keychain.ts";
-import { siblingOrigins } from "./siblings.ts";
+import { siblingHint, siblingOrigins } from "./siblings.ts";
 import type { Cred } from "./vault/chromium.ts";
 
 export interface ToolSchema { name: string; description: string; inputSchema: Record<string, unknown>; }
@@ -241,9 +241,10 @@ async function gated(
   // A fault reading the list must not break a fill on the saved origin itself,
   // so it is remembered and reported only if the tab then fails to match.
   let siblings: string[] = [];
+  let listed: string[] = [];
   let siblingFault: unknown = null;
   if (d.siblingHosts) {
-    try { siblings = siblingOrigins(savedOrigin, d.siblingHosts(savedOrigin)); }
+    try { listed = d.siblingHosts(savedOrigin); siblings = siblingOrigins(savedOrigin, listed); }
     catch (e) { siblingFault = e; }
   }
   const primary = [savedOrigin, ...alsoAllow(cred)];
@@ -268,6 +269,8 @@ async function gated(
       );
       return { ...out, siblingHost: host };
     },
+    // Issue #20: a same-site tab that is not listed says how a person lists it.
+    (tabOrigin) => siblingHint(tabOrigin, savedOrigin, listed),
   );
   if (siblingFault && res.reason === "origin_mismatch") return fail(vaultFailReason(siblingFault));
   return res;
@@ -375,6 +378,16 @@ export function probeExpr(attr: string, token: string, opts: ProbeOptions = {}):
   // `deepActive` matches the deep-activeElement walk in inject.ts's FOCUS_CHECK:
   // with an open shadow root `document.activeElement` is the HOST, so a flat
   // comparison reports `focused:false` for the very field the user is typing in.
+  // Issue #19: the label is the aria-label PLUS the text of <label for>, a
+  // wrapping <label> and aria-labelledby, so a box whose only hint is a visible
+  // "Email or phone number" label is named. Each read is guarded (a missing API or
+  // a detached id reads as empty) and the joined text is capped.
+  const labelText = `(e=>{const t=[e.getAttribute('aria-label')||''];` +
+    `try{for(const l of (e.labels||[]))t.push(l.textContent||'')}catch(_){}` +
+    `try{const ids=(e.getAttribute('aria-labelledby')||'').split(/\\s+/).filter(Boolean);` +
+    `const r=e.getRootNode&&e.getRootNode();const by=r&&r.getElementById?r:document;` +
+    `for(const i of ids){const n=by.getElementById&&by.getElementById(i);if(n)t.push(n.textContent||'')}}catch(_){}` +
+    `return t.join(' ').replace(/\\s+/g,' ').trim().slice(0,200)})`;
   const deepActive = `(()=>{let x=document.activeElement;` +
     `while(x&&x.shadowRoot&&x.shadowRoot.activeElement)x=x.shadowRoot.activeElement;return x})()`;
   return `(()=>{const rts=${roots};` +
@@ -382,11 +395,11 @@ export function probeExpr(attr: string, token: string, opts: ProbeOptions = {}):
     // Same honest visibility test as the password path: `offsetParent` alone lets
     // an opacity:0 / 0x0 decoy earlier in DOM order win, and this probe feeds the
     // username, the live OTP code and now a named secret.
-    `const vis=${VISIBLE_FN};const act=${deepActive};` +
+    `const vis=${VISIBLE_FN};const act=${deepActive};const lbl=${labelText};` +
     `const els=rts.flatMap(r=>[...r.querySelectorAll('input')]).filter(e=>vis(e)&&${typeFilter});` +
     `return els.map((e,i)=>{const v=${t}+'-'+i;e.setAttribute(${a},v);` +
     `return {sel:'['+${a}+'=\"'+v+'\"]',type:e.type||'text',name:e.name||'',id:e.id||'',` +
-    `placeholder:e.placeholder||'',label:e.getAttribute('aria-label')||'',` +
+    `placeholder:e.placeholder||'',label:lbl(e),` +
     `autocomplete:e.autocomplete||'',focused:e===act}})})()`;
 }
 
@@ -415,20 +428,44 @@ export function chooseOtpField(f: FieldInfo[]): string | null {
   return f.length === 1 ? f[0].sel : null;
 }
 
-const USER_RE = /user|email|login|ident|account|\bphone\b/i;
+// Issue #19: `phone` without word boundaries (`phonenumber`, `phone_number`,
+// "Email or phone number"), plus `mobile` and `msisdn`.
+const USER_RE = /user|e-?mail|login|ident|account|phone|mobile|msisdn/i;
+
+/** Words that say a box is for something other than a sign-in identifier. */
+const NOT_USER_RE = /search|query|promo|coupon|voucher|gift.?card|zip|postal|post.?code|captcha/i;
+/** Bare names sites give their search box. */
+const NOT_USER_NAMES = new Set(["q", "s", "k", "kw", "keyword", "keywords"]);
+
+/** The box types a username, email or phone number can be typed into (issue #19: tel too). */
+const USERNAME_TYPES = new Set(["text", "email", "tel"]);
+
+/** The autocomplete tokens that name a sign-in identifier, in order of preference. */
+const USER_AUTOCOMPLETE = ["username", "email", "tel"] as const;
 
 export function chooseUsernameField(f: FieldInfo[]): string | null {
-  const explicit = f.find((x) => x.autocomplete === "username" || x.autocomplete === "email");
-  if (explicit) return explicit.sel;
-  const named = f.find((x) => USER_RE.test(text(x)));
+  // Issue #19: only boxes a username can be typed into. A "remember my username"
+  // checkbox matches the naming rule but must never receive the username.
+  // A box that says it is for something else (site search, a promo code, a postal
+  // code) is never a candidate either. Without this, a hidden sign-in page whose
+  // form had not drawn yet offered its header search box as the SOLE box, the
+  // username was typed into it and the call reported success (issue #19).
+  const boxes = f.filter((x) => USERNAME_TYPES.has(x.type) && !NOT_USER_RE.test(text(x)) && !NOT_USER_NAMES.has(x.name.toLowerCase()));
+  // autocomplete is a token list ("username webauthn", "section-a email"), so
+  // match a token, not the whole string.
+  const tokens = (x: FieldInfo) => (x.autocomplete || "").toLowerCase().split(/\s+/);
+  for (const t of USER_AUTOCOMPLETE) {
+    const explicit = boxes.find((x) => tokens(x).includes(t));
+    if (explicit) return explicit.sel;
+  }
+  const named = boxes.find((x) => USER_RE.test(text(x)));
   if (named) return named.sel;
   // Last resort: accept an UNLABELLED input only when it is the sole candidate.
   // Taking the first one in DOM order would type the username into a site-search
   // or promo-code box that happens to render earlier — the same
   // wrong-field-reported-as-success shape the OTP stamp fix closed. Ambiguity
   // must refuse, not guess.
-  const typed = f.filter((x) => x.type === "email" || x.type === "text");
-  return typed.length === 1 ? typed[0].sel : null;
+  return boxes.length === 1 ? boxes[0].sel : null;
 }
 
 /**

@@ -80,6 +80,8 @@ export async function gatedOnOrigin(
   savedOrigin: string | readonly string[],
   consent: Consent,
   run: (send: Send, guard: Guard, boundOrigin: string) => Promise<FillResult>,
+  /** Issue #20: a fixed-shape hint for an `origin_mismatch`, given the tab's origin. Never page text. */
+  mismatchHint?: (tabOrigin: string) => string | undefined,
 ): Promise<FillResult> {
   // A LIST of origins is only ever the credential's own origin plus a mapping
   // the human STORED with the entry (`fill_totp`, issue #10). Whichever one the
@@ -105,7 +107,11 @@ export async function gatedOnOrigin(
 
       // Pre-consent short-circuit: never prompt about a tab we would refuse anyway.
       const bound = allowed.find((o) => originMatches(tabOrigin, o));
-      if (!bound) return fail("origin_mismatch");
+      if (!bound) {
+        let hint: string | undefined;
+        try { hint = mismatchHint?.(tabOrigin); } catch { hint = undefined; }
+        return hint ? { ...fail("origin_mismatch"), hint } : fail("origin_mismatch");
+      }
       // Fail closed: with no loaderId there is no way to prove the document did
       // not change under the dialog, so the fill is unverifiable, not "fine".
       if (!loaderId) return fail("tab_unavailable");

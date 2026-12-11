@@ -198,7 +198,12 @@ Sites move their sign-in page between hosts of the same site: a login saved for
 `https://online.example.com` while the page is now on `https://www.example.com`,
 or one saved for `https://members.example.org` while sign-in moved to an identity
 provider at `https://identity.example.org`. The fill is refused with
-`origin_mismatch`, which is correct until you say otherwise.
+`origin_mismatch`, which is correct until you say otherwise. When the tab is on
+the same registrable domain as the saved login, that result carries a `hint`
+naming the command below with the saved origin and the hosts filled in (any hosts
+already listed are kept, since `set` replaces the list). The tool never runs it;
+a person does, if the host is a real sign-in host for that login. A tab on another
+site, an `http:` tab or one with a port gets no hint.
 
 To say otherwise, store an explicit list of sibling hosts for that credential's
 **saved origin** (the `origin` `list_credentials` reports). It works for every
@@ -206,7 +211,8 @@ backend (Helium, Vivaldi, Arc and Keychain), because the list is its own Keychai
 entry and holds no secret:
 
 ```sh
-# from a checkout:   bun run sibling-hosts set ...
+# from a checkout:   bun run sibling-hosts set ...      (inside the checkout)
+#                    bun <checkout>/src/sibling-hosts-cli.ts set ...   (from anywhere)
 # from the package:  apinj-sibling-hosts set ...
 apinj-sibling-hosts set https://online.example.com www.example.com
 apinj-sibling-hosts show https://online.example.com

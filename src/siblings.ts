@@ -80,6 +80,30 @@ export function checkSiblingList(savedOrigin: string, entries: readonly unknown[
 }
 
 /**
+ * Issue #20: the hint for an `origin_mismatch` whose tab is on the SAME registrable
+ * domain as the saved origin but not on its list. It names the command a person
+ * runs to list the host (with the hosts already listed, since `set` replaces the
+ * list). Matching does not change: the host still refuses until it is listed.
+ * Undefined for any other tab: another site's tab is never told the saved origin,
+ * and an http tab, a port or an origin that cannot carry a list gets nothing.
+ */
+export function siblingHint(tabOrigin: string, savedOrigin: string, listed: readonly string[]): string | undefined {
+  const saved = listableHost(savedOrigin);
+  if (!saved) return undefined;
+  let u: URL;
+  try { u = new URL(tabOrigin); } catch { return undefined; }
+  if (u.protocol !== "https:" || u.port !== "") return undefined;
+  const host = parseSiblingHost(u.hostname);
+  if (!host || host === saved || registrableDomain(host) !== registrableDomain(saved)) return undefined;
+  const hosts = [...siblingOrigins(savedOrigin, listed).map((o) => new URL(o).hostname).filter((h) => h !== host), host];
+  const origin = `https://${saved}`;
+  return `The saved login is bound to ${origin}; this tab is ${host}, on the same site but not on that login's sibling-host list. ` +
+    `If ${host} is a real sign-in host for it, a person can list it (exact host, no wildcard): ` +
+    `apinj-sibling-hosts set ${origin} ${hosts.join(" ")} ` +
+    `(from a git checkout: bun <checkout>/src/sibling-hosts-cli.ts set ${origin} ${hosts.join(" ")}). Then retry.`;
+}
+
+/**
  * The read-time filter: the origins a stored list adds, each `https://host`.
  * Bad entries are DROPPED one by one (a hand edit must not widen anything, and
  * must not take the good entries down with it).

@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkSiblingList, listableHost, parseSiblingHost, registrableDomain, siblingOrigins } from "../src/siblings.ts";
+import { checkSiblingList, listableHost, parseSiblingHost, registrableDomain, siblingHint, siblingOrigins } from "../src/siblings.ts";
 import { fillCredential, fillSmsCode, fillTotp, listCredentials, login, type CodeDeps, type Deps } from "../src/tools.ts";
 import type { CodeSource } from "../src/codes/types.ts";
 import { CdpError, type Send } from "../src/cdp.ts";
@@ -54,14 +54,14 @@ function deps(o: {
 
 test("red: www. with a login saved for online. and no list is origin_mismatch, nothing typed, no prompt", async () => {
   const { d, spy } = deps({ tab: "https://www.example.com" });
-  expect(await login(ARGS, d)).toEqual({ filled: false, reason: "origin_mismatch" });
+  expect(await login(ARGS, d)).toMatchObject({ filled: false, reason: "origin_mismatch", hint: expect.stringContaining("apinj-sibling-hosts set") });
   expect(spy.typed).toEqual([]);
   expect(spy.consent).toEqual([]);
 });
 
 test("red: a list-capable dep that returns no entries changes nothing", async () => {
   const { d } = deps({ tab: "https://www.example.com", siblings: [] });
-  expect(await login(ARGS, d)).toEqual({ filled: false, reason: "origin_mismatch" });
+  expect(await login(ARGS, d)).toMatchObject({ filled: false, reason: "origin_mismatch", hint: expect.stringContaining("apinj-sibling-hosts set") });
 });
 
 test("green: www. fills once it is on the credential's list, and the result names the host", async () => {
@@ -97,14 +97,14 @@ test("green: fill_credential password, fill_totp and the code tools all honour t
   const k = deps({ tab, siblings });
   expect(await fillSmsCode(ARGS, k.d, c)).toEqual({ filled: true, siblingHost: "identity.example.com" });
   expect(asked).toEqual(["https://identity.example.com"]); // the dialog names where the code lands
-  expect(await fillSmsCode(ARGS, deps({ tab }).d, c)).toEqual({ filled: false, reason: "origin_mismatch" });
+  expect(await fillSmsCode(ARGS, deps({ tab }).d, c)).toMatchObject({ filled: false, reason: "origin_mismatch", hint: expect.stringContaining("apinj-sibling-hosts set") });
 });
 
 // ── Refusals at fill time ────────────────────────────────────────────────────
 
 test("refused: a host not on the list, even on the same registrable domain", async () => {
   const { d, spy } = deps({ tab: "https://login.example.com", siblings: ["www.example.com"] });
-  expect(await login(ARGS, d)).toEqual({ filled: false, reason: "origin_mismatch" });
+  expect(await login(ARGS, d)).toMatchObject({ filled: false, reason: "origin_mismatch", hint: expect.stringContaining("apinj-sibling-hosts set") });
   expect(spy.consent).toEqual([]);
 });
 
@@ -138,7 +138,7 @@ test("refused: http tab on a listed host (siblings are https only)", async () =>
 test("refused: a list stored for a DIFFERENT saved origin is never consulted (the key is the saved origin)", async () => {
   const asked: string[] = [];
   const { d } = deps({ tab: "https://www.example.com", over: { siblingHosts: (o: string) => { asked.push(o); return o === "https://other.example.com" ? ["www.example.com"] : []; } } });
-  expect(await login(ARGS, d)).toEqual({ filled: false, reason: "origin_mismatch" });
+  expect(await login(ARGS, d)).toMatchObject({ filled: false, reason: "origin_mismatch", hint: expect.stringContaining("apinj-sibling-hosts set") });
   expect(asked).toEqual([SAVED]);
 });
 
@@ -250,4 +250,44 @@ test.if(isMac)("CLI: set refuses another registrable domain and writes nothing; 
   expect(out.pop()).toBe("https://online.example.com hosts=www.example.com");
   expect(c(["clear", SAVED])).toBe(0);
   expect(out.pop()).toBe("cleared https://online.example.com");
+});
+
+// ── Issue #20: origin_mismatch on a same-site host points to the list ────────
+
+test("issue #20: a same-site unlisted tab gets a hint naming the exact command, with listed hosts kept", async () => {
+  const { d, spy } = deps({ tab: "https://login.example.com", siblings: ["www.example.com"] });
+  const r = await login(ARGS, d);
+  expect(r.filled).toBe(false);
+  expect(r.reason).toBe("origin_mismatch");
+  expect(r.hint).toContain("apinj-sibling-hosts set https://online.example.com www.example.com login.example.com");
+  expect(r.hint).toContain("bun <checkout>/src/sibling-hosts-cli.ts set https://online.example.com www.example.com login.example.com");
+  // The hint changes nothing: still refused, nothing typed, no prompt.
+  expect(spy.typed).toEqual([]);
+  expect(spy.consent).toEqual([]);
+});
+
+test("issue #20: an apex-saved login and an account. sign-in host: hint, and the listed host then fills", async () => {
+  const saved = { over: { resolveCredential: async () => ({ cred: { origin: "https://example.com", username: "alice", getSecret: () => "pw" }, backend: "keychain" as const }) } };
+  const before = await fillCredential({ ...ARGS, field: "username" }, deps({ tab: "https://account.example.com", ...saved }).d);
+  expect(before).toMatchObject({ filled: false, reason: "origin_mismatch" });
+  expect(before.hint).toContain("apinj-sibling-hosts set https://example.com account.example.com");
+  const after = await fillCredential({ ...ARGS, field: "username" }, deps({ tab: "https://account.example.com", siblings: ["account.example.com"], ...saved }).d);
+  expect(after).toEqual({ filled: true, siblingHost: "account.example.com" });
+});
+
+test("issue #20 control: another site's tab, a lookalike, an http tab and a public-suffix neighbour get no hint", async () => {
+  for (const tab of ["https://example.com.evil.test", "https://evil.test", "http://www.example.com", "https://www.example.com:8443"]) {
+    expect(await login(ARGS, deps({ tab }).d)).toEqual({ filled: false, reason: "origin_mismatch" });
+  }
+});
+
+test("issue #20: siblingHint unit rules", () => {
+  expect(siblingHint("https://www.example.com", SAVED, [])).toContain("set https://online.example.com www.example.com");
+  expect(siblingHint("https://online.example.com", SAVED, [])).toBeUndefined(); // the saved host itself
+  expect(siblingHint("https://www.other.com", SAVED, [])).toBeUndefined();
+  expect(siblingHint("https://b.github.io", "https://a.github.io", [])).toBeUndefined();
+  expect(siblingHint("https://www.example.com", "http://localhost:3000", [])).toBeUndefined();
+  expect(siblingHint("not a url", SAVED, [])).toBeUndefined();
+  // A hand-edited bad entry on the stored list is not carried into the command.
+  expect(siblingHint("https://www.example.com", SAVED, ["evil.test", "login.example.com"])).toContain("set https://online.example.com login.example.com www.example.com");
 });

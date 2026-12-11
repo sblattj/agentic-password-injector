@@ -24,16 +24,26 @@ test("a visible page is left alone: no emulation, no report", async () => {
   expect(p.emulation).toEqual([]);
 });
 
-test("a hidden page that already has controls is left alone", async () => {
-  const p = page({ visibility: "hidden", controls: 3, textLength: 10 });
-  expect(await drawHiddenForm(p.send, fast)).toBeUndefined();
-  expect(p.emulation).toEqual([]);
+// Issue #19: a real sign-in shell shows its header, footer, a search box and a
+// menu button before the form draws. It used to be "left alone" as a content
+// page, so the username box never appeared.
+test("issue #19: a hidden page with site chrome (controls and text) that draws its form: drawn", async () => {
+  const p = page({ visibility: "hidden", controls: 2, textLength: 5000 }, (on, s) => { if (on) s.controls = 4; });
+  expect(await drawHiddenForm(p.send, fast)).toEqual({ drawn: true, hint: HIDDEN_FORM_HINTS.drawn });
+  expect(p.emulation).toEqual([true, false]);
 });
 
-test("a hidden content page (lots of text) is left alone", async () => {
-  const p = page({ visibility: "hidden", controls: 0, textLength: 5000 });
-  expect(await drawHiddenForm(p.send, fast)).toBeUndefined();
-  expect(p.emulation).toEqual([]);
+test("issue #19: a hidden page whose controls do not grow under emulation: not drawn, emulation off again", async () => {
+  const p = page({ visibility: "hidden", controls: 3, textLength: 5000 });
+  const r = await drawHiddenForm(p.send, fast);
+  expect(r?.drawn).toBe(false);
+  expect(r?.hint).toContain("select_page {focus:true}");
+  expect(p.emulation).toEqual([true, false]);
+});
+
+test("issue #19: chrome controls that vanish while the form draws do not count as drawn unless the count grows", async () => {
+  const p = page({ visibility: "hidden", controls: 3, textLength: 400 }, (on, s) => { if (on) s.controls = 3; });
+  expect((await drawHiddenForm(p.send, fast))?.drawn).toBe(false);
 });
 
 test("a hidden blank page that draws under focus emulation: drawn, emulation turned on then off", async () => {

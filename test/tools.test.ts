@@ -995,3 +995,66 @@ test("#14: the real probe expression with deep:true enumerates open shadow roots
   expect(probeExpr("data-apinj-user", "user1", { deep: true })).toContain("e.shadowRoot");
   expect(probeExpr("data-apinj-user", "user1")).not.toContain("e.shadowRoot");
 });
+
+// ── Issue #19: the username chooser ──────────────────────────────────────────
+
+test("issue #19: a text box named email-or-phonenumber is the username box, even after a search box", () => {
+  const f = [mkField({ sel: "#q", name: "q", label: "Search" }), mkField({ sel: "#eop", name: "email-or-phonenumber" })];
+  expect(chooseUsernameField(f)).toBe("#eop");
+});
+
+test("issue #19: a box named only by its visible label (Email or phone number) wins over a search box", () => {
+  const f = [mkField({ sel: "#q", label: "Search" }), mkField({ sel: "#f1", name: "f1", id: "f1", label: "Email or phone number" })];
+  expect(chooseUsernameField(f)).toBe("#f1");
+});
+
+test("issue #19: phone spelled phonenumber, phone_number, mobile or msisdn names the username box", () => {
+  for (const name of ["phonenumber", "phone_number", "mobileNumber", "msisdn"]) {
+    expect(chooseUsernameField([mkField({ sel: "#x" }), mkField({ sel: "#u", name })])).toBe("#u");
+  }
+});
+
+test("issue #19: a type=tel box is a candidate: named, by autocomplete, and as the sole box", () => {
+  expect(chooseUsernameField([mkField({ sel: "#x" }), mkField({ sel: "#t", type: "tel", name: "phone" })])).toBe("#t");
+  expect(chooseUsernameField([mkField({ sel: "#x" }), mkField({ sel: "#t", type: "tel", autocomplete: "tel" })])).toBe("#t");
+  expect(chooseUsernameField([mkField({ sel: "#t", type: "tel" })])).toBe("#t");
+});
+
+test("issue #19: autocomplete is a token list (username webauthn, section-a email)", () => {
+  expect(chooseUsernameField([mkField({ sel: "#x" }), mkField({ sel: "#u", autocomplete: "username webauthn" })])).toBe("#u");
+  expect(chooseUsernameField([mkField({ sel: "#x" }), mkField({ sel: "#u", autocomplete: "section-a email" })])).toBe("#u");
+});
+
+test("issue #19: a 'remember my username' checkbox never gets the username", () => {
+  const f = [mkField({ sel: "#remember", type: "checkbox", name: "rememberUsername" }), mkField({ sel: "#u", name: "email-or-phonenumber" })];
+  expect(chooseUsernameField(f)).toBe("#u");
+  expect(chooseUsernameField([mkField({ sel: "#remember", type: "checkbox", name: "rememberUsername" })])).toBeNull();
+});
+
+test("issue #19 control: unlabelled search and promo boxes still refuse", () => {
+  const f = [mkField({ sel: "#q", name: "q", label: "Search" }), mkField({ sel: "#promo", name: "promo", label: "Promo code" })];
+  expect(chooseUsernameField(f)).toBeNull();
+});
+
+test("issue #19: the probe reads <label for>, a wrapping label and aria-labelledby text", () => {
+  const expr = probeExpr("data-apinj-user", "u19");
+  expect(expr).toContain("e.labels");
+  expect(expr).toContain("aria-labelledby");
+});
+
+test("issue #19: a search, promo or postal box is never the sole-box fallback (wrong field reported as success)", () => {
+  for (const over of [{ name: "q" }, { label: "Search" }, { placeholder: "Search the site" }, { name: "promoCode" }, { name: "zip" }, { label: "Postal code" }]) {
+    expect(chooseUsernameField([mkField({ sel: "#x", ...over })])).toBeNull();
+  }
+  // ...and it does not make the real box ambiguous.
+  expect(chooseUsernameField([mkField({ sel: "#q", name: "q" }), mkField({ sel: "#u", type: "text" })])).toBe("#u");
+});
+
+test("issue #19: fill_credential on a page with only a search box refuses, nothing typed", async () => {
+  const { d, spy } = mkDeps({
+    detectLoginFields: async () => ({}),
+    page: [inp("search", { type: "text", name: "q" })],
+  });
+  expect(await fillCredential({ ...ARGS, field: "username" }, d)).toMatchObject({ filled: false, reason: "no_username_field" });
+  expect(spy.typed).toEqual([]);
+});
