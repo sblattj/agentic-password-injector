@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-11
+
+### Fixed
+
+- **Fixes #19: `fill_credential field:"username"` finds an email-or-phone box,
+  and never types the username into a site search box.** A `text`, `email` or
+  `tel` box now counts as the username box when its name, id, placeholder,
+  label (`<label for>`, a wrapping `<label>`, `aria-labelledby`, `aria-label`)
+  or `autocomplete` token says email, phone, mobile, email-or-phone, user or
+  account. Search, promo-code, postal-code and captcha boxes are never chosen,
+  not even as the only box on the page. Before, a hidden tab whose page had a
+  header search box but had not drawn its sign-in form yet skipped focus
+  emulation (the page "had controls") and typed the username into the search
+  box; the hidden-tab draw now runs whenever the tab is hidden, and counts the
+  form as drawn once new controls appear. New live check:
+  `bun run verify:live-email-or-phone-username`.
+
+### Added
+
+- **Fixes #20: an `origin_mismatch` on a host of the same site says how to list
+  it.** When the tab is on the same registrable domain as the saved login but not
+  on its sibling-host list, the result carries a `hint` with the exact
+  `apinj-sibling-hosts set <saved origin> <hosts>` command (and the
+  `bun <checkout>/src/sibling-hosts-cli.ts` form). Matching is unchanged: the
+  host still refuses until a person lists it, and a tab on any other site gets
+  no hint.
+
 ## [0.14.4] - 2026-12-10
 
 ### Fixed
