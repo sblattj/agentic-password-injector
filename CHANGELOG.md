@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.1] - 2026-12-13
+
+### Fixed
+
+- **Fixes #21: a Keychain lookup no longer decrypts the password before the
+  origin gate.** `keychainLookup` and `keychainSecret` passed `-g` to
+  `security find-generic-password`, which decrypts the item and prints the
+  password on stderr, so every lookup (`list_credentials`, and every
+  `origin_mismatch` or denied fill included) read the plaintext into the server
+  process before the origin gate and the consent dialog ran. It never reached a
+  tool result, a log or the model. Both lookups now read attributes only, like
+  `keychainExisting` and `passkeyLookup`; the password is read with `-w` inside
+  `getSecret()`, after the gate. A new test runs a stub `security` binary and
+  checks that no lookup, and no fill on a denied origin, asks for the password.
+
 ## [0.15.0] - 2026-12-11
 
 ### Fixed
