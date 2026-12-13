@@ -66,7 +66,7 @@ A credential with no bound origin cannot be gated, so it is not injectable: `no_
 
 ### 6. No reveal path, and no enumeration oracle
 
-`list_credentials` is metadata-only — origin, username, backend, `has_totp`. It never calls `getSecret()`, and the Keychain backend reads the password **lazily**: lookup reads attributes only, and `-w` (the secret) runs inside `getSecret()`, i.e. only on a path that already passed the origin gate *and* the dialog (`keychainLookup`, `src/vault/keychain.ts`).
+`list_credentials` is metadata-only — origin, username, backend, `has_totp`. It never calls `getSecret()`, and the Keychain backend reads the password **lazily**: lookup reads attributes only (never `security -g`, which decrypts the item and prints the password on stderr), and `-w` (the secret) runs inside `getSecret()`, i.e. only on a path that already passed the origin gate *and* the dialog (`keychainLookup`, `src/vault/keychain.ts`).
 
 Because `list_credentials` has no dialog and no origin gate (correctly — it returns no secrets), it is the cheapest sweep surface in the server, so lookups are refused for any key that would match everything: a bare TLD (`com`) or a public suffix (`co.uk`) is rejected by `isValidDomain` at the entry point (`src/tools.ts`) *and* independently by `isRegistrableDomain`/`hostMatches` in the vault (`src/vault/chromium.ts`), which matches on label boundaries so `evilmybank.com` never satisfies `mybank.com`. Neither check is allowed to be the only one.
 

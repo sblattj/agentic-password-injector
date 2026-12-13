@@ -82,8 +82,9 @@ export function isItemNotFound(e: unknown): boolean {
 
 /**
  * Runs `security`, returning null for a genuine miss and THROWING for a vault
- * fault. The thrown message is fixed text: `-g` prints the secret on stderr, so
- * the captured stderr must never reach an error message or a log.
+ * fault. The thrown message is fixed text: stderr can carry a secret (`-g` prints
+ * the password there, which is why no read here passes `-g`), so the captured
+ * stderr must never reach an error message or a log.
  */
 export type SecurityRunner = (args: string[]) => string;
 export interface KeychainIo { run?: SecurityRunner }
@@ -105,15 +106,16 @@ function svc(name: string) { return `apinj:${name}`; }
 /**
  * SECURITY (I2): the plaintext is read LAZILY.
  *
- * Lookup reads ATTRIBUTES only (`-g`); the password read (`-w`) happens inside
- * `getSecret()`, i.e. only on a path that has already passed the origin gate and
- * the consent dialog. Reading it at lookup time pulled the password into process
+ * Lookup reads ATTRIBUTES only: plain `find-generic-password` prints `acct` and
+ * `icmt` on stdout. Never `-g`: that DECRYPTS the item and prints the password on
+ * stderr (issue #21). The password read (`-w`) happens inside `getSecret()`, i.e.
+ * only on a path that has already passed the origin gate and the consent dialog. Reading it at lookup time pulled the password into process
  * memory for `list_credentials` (documented metadata-only) and for every
  * origin_mismatch / user_denied abort — decrypting a secret before the user was
  * even asked. The Arc backend was already lazy; this makes the two match.
  */
 export async function keychainLookup(name: string, io: KeychainIo = {}): Promise<Cred | null> {
-  const attrs = securityRun(["find-generic-password", "-s", svc(name), "-g"], io.run);
+  const attrs = securityRun(["find-generic-password", "-s", svc(name)], io.run);
   if (attrs === null) return null;
   const acct = parseAcct(attrs);
   // M6: the entry EXISTS but carries no account attribute. That is a
@@ -167,7 +169,7 @@ export interface SecretEntry {
 }
 
 export async function keychainSecret(name: string, io: KeychainIo = {}): Promise<SecretEntry | null> {
-  const attrs = securityRun(["find-generic-password", "-s", svc(name), "-g"], io.run);
+  const attrs = securityRun(["find-generic-password", "-s", svc(name)], io.run);
   if (attrs === null) return null;
   const { origin, flags } = parseComment(attrs);
   return {
