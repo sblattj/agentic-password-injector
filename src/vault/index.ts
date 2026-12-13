@@ -1,15 +1,19 @@
 import { arcLookup, heliumLookup, vivaldiLookup, type Cred } from "./chromium.ts";
 import { CdpError } from "../cdp.ts";
 import { keychainLookup } from "./keychain.ts";
+import { bitwardenLookup } from "./bitwarden.ts";
 
-export type BrowserStore = "helium" | "vivaldi" | "arc";
-/** Every store name `APINJ_BROWSER_STORES` accepts. Arc is opt-in only (being sunset). */
-export const KNOWN_STORES: readonly BrowserStore[] = ["helium", "vivaldi", "arc"];
-/** What is read when `APINJ_BROWSER_STORES` is unset: Helium, then Vivaldi. Arc is not read by default. */
+export type BrowserStore = "helium" | "vivaldi" | "arc" | "bitwarden";
+/**
+ * Every store name `APINJ_BROWSER_STORES` accepts. Arc is opt-in only (being sunset).
+ * `bitwarden` (issue #22) is opt-in only: read through `bw serve`, never in the default order.
+ */
+export const KNOWN_STORES: readonly BrowserStore[] = ["helium", "vivaldi", "arc", "bitwarden"];
+/** What is read when `APINJ_BROWSER_STORES` is unset: Helium, then Vivaldi. Arc and Bitwarden are not read by default. */
 export const DEFAULT_STORE_ORDER: readonly BrowserStore[] = ["helium", "vivaldi"];
 
 /**
- * Parse `APINJ_BROWSER_STORES` (a comma list from helium,vivaldi,arc). Unset or blank
+ * Parse `APINJ_BROWSER_STORES` (a comma list from helium,vivaldi,arc,bitwarden). Unset or blank
  * means the default order (helium, vivaldi; arc only when listed). An unknown or duplicated name throws: a typo must not
  * silently drop the store the user meant to read first.
  */
@@ -32,6 +36,7 @@ type Backends = {
   helium?: (d: string, opts: { name?: string }) => Promise<Cred | null>;
   vivaldi?: (d: string, opts: { name?: string }) => Promise<Cred | null>;
   arc?: (d: string, opts: { name?: string }) => Promise<Cred | null>;
+  bitwarden?: (d: string, opts: { name?: string }) => Promise<Cred | null>;
   keychain: (n: string) => Promise<Cred | null>;
 };
 export type Resolved = { cred: Cred; backend: BrowserStore | "keychain" } | { found: false; tried: string[] };
@@ -79,7 +84,22 @@ export async function resolveCredentialWith(b: Backends, domain: string, opts: {
   return { found: false, tried };
 }
 
+/**
+ * Production wiring. The Bitwarden slot is filled ONLY when the order lists it, so
+ * with the setting off there is no function to call at all, and `bw` is never
+ * started (issue #22). `bitwarden` is injectable for tests.
+ */
+export function productionBackends(order: readonly BrowserStore[], bitwarden: NonNullable<Backends["bitwarden"]> = bitwardenLookup): Backends {
+  return {
+    helium: (d, o) => heliumLookup(d, {}, o),
+    vivaldi: (d, o) => vivaldiLookup(d, {}, o),
+    arc: (d, o) => arcLookup(d, {}, o),
+    ...(order.includes("bitwarden") ? { bitwarden } : {}),
+    keychain: keychainLookup,
+  };
+}
+
 export async function resolveCredential(domain: string, opts: { name?: string } = {}): Promise<Resolved> {
   const order = parseStoreOrder(process.env.APINJ_BROWSER_STORES);
-  return resolveCredentialWith({ helium: (d, o) => heliumLookup(d, {}, o), vivaldi: (d, o) => vivaldiLookup(d, {}, o), arc: (d, o) => arcLookup(d, {}, o), keychain: keychainLookup }, domain, opts, order);
+  return resolveCredentialWith(productionBackends(order), domain, opts, order);
 }

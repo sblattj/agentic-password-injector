@@ -163,7 +163,7 @@ export function isValidDomain(raw: string): boolean {
 /** Maps a thrown vault error onto a fixed reason code without leaking its message. */
 function secretFailReason(e: unknown): string {
   const code = (e as CdpError)?.code;
-  return code === "vault_locked" || code === "decrypt_failed" ? code : "decrypt_failed";
+  return code === "vault_locked" || code === "decrypt_failed" || code === "vault_error" ? code : "decrypt_failed";
 }
 
 /**
@@ -308,7 +308,8 @@ export async function listCredentials(args: unknown, d: Deps = REAL_DEPS): Promi
   // the fixed reason vocabulary every other path returns, so it is mapped the
   // same way: a locked keychain is a status, not a crash.
   let has_totp: boolean;
-  try { has_totp = d.keychainHasTotp(name ?? domain); }
+  // A backend that knows it from its own metadata (Bitwarden) says so; else the Keychain.
+  try { has_totp = r.cred.hasTotp ?? d.keychainHasTotp(name ?? domain); }
   catch (e) { return { credentials: [], reason: vaultFailReason(e) }; }
   let sibling_hosts: string[] = [];
   if (d.siblingHosts && r.cred.origin) {
@@ -534,7 +535,7 @@ export async function fillCredential(args: unknown, d: Deps = REAL_DEPS): Promis
     if (fields?.ambiguous) return fail("ambiguous_password_field");
     if (!fields?.pass) return failWithHint("no_password_field", hint);
     let secret: string;
-    try { secret = cred.getSecret(); } catch (e) { return fail(secretFailReason(e)); }
+    try { secret = await cred.getSecret(); } catch (e) { return fail(secretFailReason(e)); }
     try {
       await guard();
       await d.typeIntoField(send, fields.pass, secret, guard, { events });
@@ -578,7 +579,7 @@ export async function login(args: unknown, d: Deps = REAL_DEPS): Promise<FillRes
     if (!fields?.pass) return failWithHint("no_password_field", hint);
 
     let secret: string;
-    try { secret = cred.getSecret(); } catch (e) { return fail(secretFailReason(e)); }
+    try { secret = await cred.getSecret(); } catch (e) { return fail(secretFailReason(e)); }
     try {
       // A guard before EACH keystroke, not one before the pair: the username fill
       // is itself a round-trip the page can navigate under.
@@ -631,7 +632,13 @@ export async function fillTotp(args: unknown, d: Deps = REAL_DEPS): Promise<Fill
   return gated(d, (args ?? {}) as any, async (send, cred, guard, bound, viaSibling) => {
     // The seed is read here, used here, and dropped here. It is never returned,
     // never logged, and the generated code is never returned either.
-    const seed = d.keychainTotpSeed(entryName);
+    // Issue #22: a backend that holds the seed with the login (Bitwarden) reads it
+    // here, inside the gate, in its own unlock -> read -> lock cycle.
+    let seed: string | null;
+    if (cred.getTotpSeed) {
+      try { seed = await cred.getTotpSeed(); }
+      catch (e) { return fail((e as CdpError)?.code === "bad_totp_seed" ? "bad_totp_seed" : vaultFailReason(e)); }
+    } else seed = d.keychainTotpSeed(entryName);
     if (!seed) return fail("no_totp");
 
     let sel = selector;
@@ -652,7 +659,8 @@ export async function fillTotp(args: unknown, d: Deps = REAL_DEPS): Promise<Fill
       `(credential bound to ${savedOriginFor(cred)})`,
     );
     return { filled: true, mappedOrigin: bound };
-  }, undefined, () => mapped);
+  // A stored Keychain mapping belongs to the Keychain seed; a Bitwarden seed is typed on its bound origin (and siblings) only.
+  }, undefined, (cred) => (cred.getTotpSeed ? [] : mapped));
 }
 
 // ── fill_secret ──────────────────────────────────────────────────────────────

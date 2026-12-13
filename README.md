@@ -125,7 +125,7 @@ With `CDP_ENDPOINTS` set, a `tabId` of `endpoint:<name>/<targetId>` reaches anot
 - **Passkey ceremonies need a visible tab.** Chromium refuses WebAuthn in a tab that is not visible (a background tab, a minimised window) with "page does not have focus", so the tools return `tab_not_visible` instead of trying. Agent passkeys are separate credentials the agent owns; they are not your synced passkeys and they do not sync anywhere.
 - **macOS only.** The vault backends shell out to `security`, the browser stores live under `~/Library`, and the consent dialog is `osascript`.
 - **Chromium-family browser with a CDP debug port required.** Helium, Vivaldi, Arc, Chrome, Edge, Brave. No Firefox, no Safari.
-- **Helium, Vivaldi and Arc are the only browser *vault* backends.** By default Helium then Vivaldi are read, then the Keychain; Arc is opt-in (set `APINJ_BROWSER_STORES=helium,vivaldi,arc`, a comma list from `helium,vivaldi,arc`, to add Arc, reorder, or drop stores, and an unknown name is an error, `parseStoreOrder`, `src/vault/index.ts`). Chrome's own store is not read yet (the backend interface is pluggable; a `1password-op` backend doesn't exist either).
+- **Helium, Vivaldi and Arc are the only browser *vault* backends.** By default Helium then Vivaldi are read, then the Keychain; Arc is opt-in (set `APINJ_BROWSER_STORES=helium,vivaldi,arc`, a comma list from `helium,vivaldi,arc`, to add Arc, reorder, or drop stores, and an unknown name is an error, `parseStoreOrder`, `src/vault/index.ts`). Bitwarden is the opt-in fourth store (`bitwarden`, see [Bitwarden (opt-in)](#bitwarden-opt-in)). Chrome's own store is not read yet (the backend interface is pluggable; a `1password-op` backend doesn't exist either).
 - **Bun-only.** `bun:sqlite`, `bun:test`, and direct `.ts` imports have no node equivalent, so there is no node engine range that would be true. Not zero-dependency either: it depends on `@modelcontextprotocol/sdk`.
 - **The origin gate is the security boundary, and it is only as good as the stored origin.** A credential bound to a page that itself has an XSS is still injectable into that page.
 
@@ -275,6 +275,48 @@ unset SEED
 ```
 
 Full details, verification commands, and how to fix an entry that's missing its origin: [`docs/keychain-setup.md`](docs/keychain-setup.md).
+
+### Bitwarden (opt-in)
+
+Off by default. Nothing Bitwarden-related runs (no process, no port, no Keychain read) unless `APINJ_BROWSER_STORES` lists `bitwarden`. The Keychain stays the default, and Helium/Vivaldi stay the default browser stores.
+
+It reads logins through the official `bw` CLI's local REST server, `bw serve`, which the injector starts itself on `127.0.0.1` and a free port. Meant for a **separate agent account** (for example an organization collection the agent can view), not your own vault.
+
+**One-time setup, once per Mac** (a human, or whoever signs in for you; `bw serve` has no login route):
+
+```sh
+brew install bitwarden-cli
+export BITWARDENCLI_APPDATA_DIR="$HOME/.local/share/apinj-bitwarden"   # the agent's own bw profile
+bw login                       # interactive: email, master password, any two-step code
+bw lock
+# security prompts for the master password because of the trailing -w
+security add-generic-password -s 'apinj-bw:bitwarden-agent' -a '<agent account email>' -w
+```
+
+Then in the server's env:
+
+```toml
+APINJ_BROWSER_STORES = "bitwarden,helium,vivaldi"     # bitwarden first; any order
+APINJ_BW_APPDATA_DIR = "/Users/you/.local/share/apinj-bitwarden"   # required, absolute
+# APINJ_BW_PASSWORD_ENTRY = "bitwarden-agent"   # Keychain entry apinj-bw:<this> holding the master password
+# APINJ_BW_SYNC_SECONDS = "300"                 # re-sync with the server at most this often
+# APINJ_BW_BIN = "/opt/homebrew/bin/bw"         # default: bw on PATH (not installed = a miss)
+```
+
+`APINJ_BW_APPDATA_DIR` is required so the injector never uses bw's default profile, which would be your own Bitwarden if you use the CLI.
+
+The master password goes under `apinj-bw:`, not `apinj:`, and with no `-j` origin. The fill tools only read `apinj:<name>`, so no `login`, `fill_credential` or `fill_secret` call can type the master password into a page (the Bitwarden web vault included). Never store it as an `apinj:` login.
+
+**How it behaves, and why** (`src/vault/bitwarden.ts`):
+
+- **Locked except for one call at a time.** While unlocked, `bw serve` answers any local process with no token, and it never locks on its own. So every vault call is one `unlock -> call -> lock` cycle, serialized, with the lock in a `finally`. The lookup is one cycle; the password read, after the origin gate and consent, is another. During the consent wait and between fills the vault is locked. If a lock fails, the server is killed: a restarted `bw serve` is locked.
+- **Secrets dropped at parse time.** `bw serve` has no metadata-only list: every item comes back with its password and TOTP seed. The list is fetched with `?url=https://<domain>`, secret-bearing keys (password, totp, notes, custom fields, password history, passkeys, cipher keys) are dropped inside `JSON.parse`, and only id, name, username, URIs and a has-TOTP boolean are kept.
+- **The injector decides the match.** Each URI is checked with the same label-boundary host match as the browser stores, and the matched URI's origin is the binding. `name` selects by username. Two logins left with no `name` is `vault_error`, never a silent first pick.
+- **The password is read by item id, after the gate,** and only if the item still carries the bound origin and the username the consent step showed. A bare-host URI (`example.com`) counts as `https://`, as in Bitwarden.
+- **TOTP is computed locally** from the seed (bare base32 of at least 80 bits, or `otpauth://totp` with SHA-1, 6 digits, 30 s; any other parameter or a shorter key is `bad_totp_seed`, and nothing is typed). Bitwarden's own code route needs Premium. A Bitwarden item with a seed uses it, on its bound origin only (Keychain `fill=` mappings do not apply); a Bitwarden login with no seed falls back to the Keychain `apinj-totp:` seed as usual.
+- **The master password** is read from the Keychain entry at unlock time and sent only in the POST body to `127.0.0.1`, and only after checking, before every unlock, that the port is owned by the `bw serve` process the injector started. Never argv, env or a log. The session key in the reply is never read. An unlock that gets no answer kills the server rather than trusting a later lock, and the server is killed when the injector exits or gets SIGTERM, SIGINT or SIGHUP.
+- **Faults are not misses.** `bw` not installed is a miss; a failed unlock or a locked list is `vault_locked`; anything else is `vault_error`.
+- Known limits: Bitwarden's per-URI match type (Never, Exact, Regex) is not honored beyond what `?url=` filters out. Passkeys, named secrets, `save_credential` and `save_totp` stay in the Keychain. `bw serve` runs on node; check the bw release you install.
 
 ---
 
@@ -429,6 +471,12 @@ bun run verify:live-submit-toggle
 # Playwright headless shell reports them visible): set APINJ_LIVE_BROWSER to one,
 # e.g. a Helium binary (measured there). Same throwaway port and profile, never 9222.
 APINJ_LIVE_BROWSER=<chromium binary> bun run verify:live-hidden-tab-login
+
+# The Bitwarden backend (issue #22) end to end: a real bw serve, the real unlock,
+# list, login, a refused wrong origin and fill_totp, with the vault checked locked
+# after each. ONLY against an agent account holding dummy logins for example.com
+# and a TOTP one for example.net. Prints booleans and dummy usernames, never a secret.
+APINJ_BW_APPDATA_DIR=<agent bw profile> bun run verify:live-bitwarden
 ```
 
 `test/live-check.ts` earns its place: the unit suites drive those expressions against a shim,

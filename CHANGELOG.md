@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Fixes #22: an opt-in Bitwarden backend over the official `bw serve`.**
+  List `bitwarden` in `APINJ_BROWSER_STORES` and set `APINJ_BW_APPDATA_DIR`
+  to an agent account's bw profile; it is off by default and the Keychain
+  stays the default. The injector starts `bw serve` on `127.0.0.1` itself and
+  keeps the vault locked except during one serialized `unlock -> call -> lock`
+  cycle per lookup or secret read (`bw serve` never locks on its own and
+  answers any local process while unlocked). List results drop every
+  secret-bearing key inside `JSON.parse`; the password is read by item id only
+  after the origin gate; TOTP codes are computed locally from the seed; the
+  master password comes from its own Keychain namespace,
+  `apinj-bw:bitwarden-agent`, which no fill tool reads, and goes only into the
+  unlock body, after checking (before every unlock) that the port belongs to
+  the injector's own `bw serve`, which is killed on exit and on
+  SIGTERM/SIGINT/SIGHUP. `Cred.getSecret` may now return a promise, and a
+  credential can carry its own `hasTotp` and TOTP seed reader. The one-time
+  `bw login` per Mac is documented in the README. New `verify:live-bitwarden`
+  check for dummy-only accounts.
+
+### Changed
+
+- A secret read that fails with `vault_error` (for example a Keychain entry
+  deleted between lookup and fill) is now reported as `vault_error` instead of
+  `decrypt_failed`.
+
 ## [0.15.1] - 2026-12-13
 
 ### Fixed

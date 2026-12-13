@@ -345,7 +345,7 @@ test("Helium profile: path and Keychain service name", () => {
 
 test("default order is helium, vivaldi, then keychain; arc is not read by default", async () => {
   expect([...DEFAULT_STORE_ORDER]).toEqual(["helium", "vivaldi"]);
-  expect([...KNOWN_STORES]).toEqual(["helium", "vivaldi", "arc"]);
+  expect([...KNOWN_STORES]).toEqual(["helium", "vivaldi", "arc", "bitwarden"]);
   const r = await resolveCredentialWith(
     { helium: async () => null, vivaldi: async () => null, arc: async () => null, keychain: async () => null }, "x.com", {});
   expect(r).toEqual({ found: false, tried: ["helium", "vivaldi", "keychain"] });

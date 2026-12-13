@@ -146,6 +146,17 @@ export async function keychainLookup(name: string, io: KeychainIo = {}): Promise
 }
 
 /**
+ * The Bitwarden master password, under `apinj-bw:<entry>`. Its own namespace,
+ * on purpose: `keychainLookup`/`keychainSecret` only ever read `apinj:<name>`,
+ * so no fill tool can type this value into a page (the web vault included).
+ * Read with `-w` only, at unlock time. NEVER let it cross a tool boundary.
+ */
+export function keychainBwMasterPassword(entry: string, io: KeychainIo = {}): string | null {
+  const w = securityRun(["find-generic-password", "-s", `apinj-bw:${entry}`, "-w"], io.run);
+  return w === null ? null : (w.replace(/\n$/, "") || null);
+}
+
+/**
  * A NAMED SECRET: an SSN, a freeze PIN, an account number — a value that is not
  * a login credential and has no username to show in a consent dialog.
  *

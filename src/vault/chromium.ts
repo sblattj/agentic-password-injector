@@ -7,7 +7,13 @@ import { decryptChromium } from "./decrypt.ts";
 import { CdpError } from "../cdp.ts";
 import { PUBLIC_SUFFIXES as SUFFIXES } from "../domain.ts";
 export interface Cred {
-  origin: string; username: string; getSecret: () => string;
+  origin: string; username: string;
+  /** Sync for the browser stores and the Keychain; async for Bitwarden (an HTTP call). Callers always await it. */
+  getSecret: () => string | Promise<string>;
+  /** Set by backends that know it from list metadata (Bitwarden). Absent = ask the Keychain. */
+  hasTotp?: boolean;
+  /** Set by backends that hold the TOTP seed with the login (Bitwarden). Absent = the Keychain `apinj-totp:` entry. */
+  getTotpSeed?: () => Promise<string | null>;
   /** Issue #15: a Keychain code-only entry (comment flag `code=only`). It binds the code tools only; there is no password. */
   codeOnly?: boolean;
 }
