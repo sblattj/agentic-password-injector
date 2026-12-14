@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-13
+
 ### Fixed
 
 - **Fixes #23: a fill no longer makes Apple's iCloud Passwords extension offer
