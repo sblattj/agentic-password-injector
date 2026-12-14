@@ -41,6 +41,8 @@ export interface DriverDeps {
   fill: (field: "username" | "password") => Promise<FillResult>;
   totp: () => Promise<FillResult>;
   click: (text: string) => Promise<boolean>;
+  /** On the passkey bridge page only: click its icon-only Back. Falls back to click("back") when absent. */
+  back?: () => Promise<boolean>;
   /** On an account picker: click the tile for `user`, else "use another account". Never another tile. */
   pick?: (user: string) => Promise<"tile" | "other" | false>;
   /** Load the device-approval URL again (the IdP redirect can land on the portal home instead). */
@@ -163,6 +165,23 @@ export function clickExpr(text: string): string {
 }
 
 /**
+ * The passkey bridge page's Back only: an icon button with no text (aria-label "Back",
+ * id idBtn_Back), so clickExpr cannot see it. Refuses on any other path, and matches
+ * by that id or an exact aria-label/text "back"; never any other control.
+ */
+export function backExpr(): string {
+  return `(()=>{if(!/\\/bridge\\/fido(?:\\/|$)/i.test(location.pathname))return false;const vis=${VISIBLE_FN};const pierce=${ALL_FN};` +
+    `const lab=(e)=>((e.getAttribute&&e.getAttribute('aria-label'))||e.innerText||e.value||'').trim().toLowerCase();` +
+    `const b=pierce('#idBtn_Back').find(vis)||pierce('button,input[type=button],input[type=submit],[role=button]').find(e=>vis(e)&&lab(e)==='back');` +
+    `if(b){b.click();return true}return false})()`;
+}
+
+export async function clickBack(send: Send): Promise<boolean> {
+  const r = await send<{ result: { value?: boolean } }>("Runtime.evaluate", { expression: backExpr(), returnByValue: true });
+  return r?.result?.value === true;
+}
+
+/**
  * Clicks the picker tile whose data-test-id is exactly `user` (case-folded), else
  * "use another account". Returns which, or false. Never clicks any other tile.
  */
@@ -282,7 +301,7 @@ export async function drive(d: DriverDeps, o: DriveOptions): Promise<DriveResult
       }
       if (bridgeBacks >= MAX_BRIDGE_BACKS) return { ok: false, reason: "passkey_bridge_no_back", origin: s.origin };
       bridgeBacks++;
-      d.log?.(await d.click("back") ? `chose: back (${bridgeBacks}/${MAX_BRIDGE_BACKS})` : `no Back button yet (${bridgeBacks}/${MAX_BRIDGE_BACKS})`);
+      d.log?.(await (d.back ? d.back() : d.click("back")) ? `chose: back (${bridgeBacks}/${MAX_BRIDGE_BACKS})` : `no Back button yet (${bridgeBacks}/${MAX_BRIDGE_BACKS})`);
       await d.sleep(1500);
       continue;
     }

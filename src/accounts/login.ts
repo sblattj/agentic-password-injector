@@ -5,7 +5,7 @@ import { fillCredential, fillTotp, REAL_DEPS, type Deps } from "../tools.ts";
 import { keychainHasTotp, keychainLookup } from "../vault/keychain.ts";
 import type { FillResult } from "../gated.ts";
 import { homeOf, linkKeychains, type Account, type Registry } from "./config.ts";
-import { APPROVE_BUTTONS, PUSH_WAIT_MS, SIGNIN_BUTTONS, clickButton, describePage, pickAccount, drive, readState, type DriveResult, type PageState } from "./drive.ts";
+import { APPROVE_BUTTONS, PUSH_WAIT_MS, SIGNIN_BUTTONS, clickBack, clickButton, describePage, pickAccount, drive, readState, type DriveResult, type PageState } from "./drive.ts";
 import { launchAccountBrowser, openTab, waitForFirstLoad } from "./browser.ts";
 import { startDeviceLogin, whoami, type Runner, realRunner } from "./kiro.ts";
 import { spawnSync } from "node:child_process";
@@ -88,6 +88,7 @@ export async function loginAccount(r: Registry, name: string, o: LoginOptions): 
       fill: fillers.fill,
       totp: fillers.totp,
       click: (t) => onTab((s) => clickButton(s, t)).catch(() => false),
+      back: () => onTab((s) => clickBack(s)).catch(() => false),
       pick: (u) => onTab((s) => pickAccount(s, u)).catch(() => false as const),
       reopenDevice: () => onTab((s) => s("Page.navigate", { url: flow.url })).then(() => undefined, () => undefined),
       sleep: (ms) => Bun.sleep(ms),

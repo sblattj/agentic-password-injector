@@ -18,6 +18,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   answers per run, then it stops with `passkey_bridge_loop`,
   `passkey_bridge_no_back` or `account_picker_loop`. `clickExpr` also reaches
   `input[type=button]` controls.
+- The passkey bridge page's Back is an icon button with no text (only an
+  `aria-label` and the id `idBtn_Back`), which the text-matching click could not
+  reach. A new `backExpr`/`clickBack` (`DriverDeps.back`) presses it on the
+  `/bridge/fido` path only and refuses everywhere else, so the Back on
+  `/fido/get` is never pressed. Callers that build their own `DriverDeps` should
+  wire `back`; without it the driver falls back to `click("back")`. Tests walk
+  the whole detour over a fake DOM built from the real pages' markup.
 
 ## [0.17.0] - 2026-12-13
 
