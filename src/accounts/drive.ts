@@ -22,11 +22,16 @@ const ALL_FN =
 /** `push`: the IdP waits for an authenticator-app approval; `number` is the one to match, if shown. */
 /** `picker`: the IdP lists several remembered accounts ("Pick an account"); one must be chosen explicitly. */
 /**
+ * `bridge`: Entra's /bridge/fido page after the picker ("Face, fingerprint, PIN or security key"). Its only
+ * way out is Back, to the picker; picking the same account again then lands on /fido/get (a `passkey` page).
+ */
+/** `credpicker`: "Choose a way to sign in" (a method list). Only "Use my password" is chosen there. */
+/**
  * `nudge`: after sign-in, the IdP asks to register a passkey ("Sign in faster with your face, fingerprint, or PIN")
  * or another method ("Let's keep your account secure" on /SAS/ProcessAuth, whose Next opens mysignins /register).
  * Skipped by its "Not now"/skip link, never registered, never "Next".
  */
-export type PageKind = "username" | "password" | "otp" | "push" | "passkey" | "picker" | "nudge" | "approved" | "button" | "unknown";
+export type PageKind = "username" | "password" | "otp" | "push" | "passkey" | "bridge" | "credpicker" | "picker" | "nudge" | "approved" | "button" | "unknown";
 
 /** `identity`: the account the IdP page says it is signing in (its header), lower-cased; never an input value. */
 export interface PageState { origin: string; kind: PageKind; button?: string; number?: string; identity?: string }
@@ -94,6 +99,14 @@ export const MAX_STATE_ERRORS = 40;
  */
 export const OTHER_WAY_LINKS = ["use a verification code", "i can't use my microsoft authenticator app right now", "sign in another way", "other ways to sign in"];
 const MAX_WALK = 6;
+/** Back clicks per bridge visit (the first one can land before the page listens), then the run stops. */
+export const MAX_BRIDGE_BACKS = 4;
+/** Bridge pages per run: Back, the picker and the same account again lead past it; a second one is retried once. */
+export const MAX_BRIDGE_VISITS = 2;
+/** Picker answers per run (a tile click can take two tries to navigate), so a picker loop always ends. */
+export const MAX_PICKS = 6;
+/** On "Choose a way to sign in", only these are clicked (best first): never a passkey, an app or a security-info option. */
+export const PASSWORD_WAY_LINKS = ["use my password", "use your password"];
 /** Default wait on a push page before falling back to a stored TOTP seed. */
 export const PUSH_WAIT_MS = 90_000;
 
@@ -126,6 +139,9 @@ export function stateExpr(buttons: string[]): string {
     `if(has(i=>i.type==='password'))kind='password';` +
     `else if(has(i=>i.autocomplete==='one-time-code'||/^(otc|otp|totp|code)$/i.test(i.name||'')))kind='otp';` +
     `else if(has(i=>i.type==='email'||/^(loginfmt|username|email|login)$/i.test(i.name||'')))kind='username';}` +
+    `if(kind==='unknown'&&/\\/bridge\\/fido(?:\\/|$)/i.test(location.pathname))kind='bridge';` +
+    `if(kind==='unknown'&&/choose a way to sign in/.test(body))kind='credpicker';` +
+    `if(kind==='unknown'&&/\\/fido\\/get(?:\\/|$)/i.test(location.pathname))kind='passkey';` +
     `if(kind==='unknown'&&/pick an account/.test(body)&&pierce('[data-test-id]').some(e=>vis(e)&&/@/.test(e.getAttribute('data-test-id'))))kind='picker';` +
     `if(kind==='unknown'&&/request approved|you can close this|access (?:allowed|granted)/.test(body))kind='approved';` +
     `if(kind==='unknown'&&/face, fingerprint, pin or security key|use your passkey|security key/.test(body))kind='passkey';` +
@@ -142,7 +158,7 @@ export function stateExpr(buttons: string[]): string {
 /** Clicks the first visible button whose text is exactly `text` (already allowlisted by the caller). */
 export function clickExpr(text: string): string {
   return `(()=>{const vis=${VISIBLE_FN};const pierce=${ALL_FN};` +
-    `for(const b of pierce('button,input[type=submit],[role=button],[role=link],a,[data-value]')){if(!vis(b))continue;` +
+    `for(const b of pierce('button,input[type=submit],input[type=button],[role=button],[role=link],a,[data-value]')){if(!vis(b))continue;` +
     `if((b.innerText||b.value||'').trim().toLowerCase().replace(/[\u2018\u2019]/g,"'")===${JSON.stringify(text)}){b.click();return true}}return false})()`;
 }
 
@@ -187,6 +203,7 @@ export async function drive(d: DriverDeps, o: DriveOptions): Promise<DriveResult
   let stateErrors = 0;
   let walking = false, codeChosen = false, walkClicks = 0, reopened = 0;
   let pushSince: number | undefined, pushFellBack = false;
+  let bridgeVisits = 0, bridgeBacks = 0, picks = 0, credPicks = 0, prevKind = "";
   let nudgeSeen = false, nudgeMore = false, nudgeReopened = false, nudgeTries = 0, prePasswordAsked = false;
   const nudgeOrigins = o.nudgeOrigins ?? NUDGE_ORIGINS;
   const pushWait = o.pushWaitMs ?? PUSH_WAIT_MS;
@@ -211,6 +228,8 @@ export async function drive(d: DriverDeps, o: DriveOptions): Promise<DriveResult
     const key = `${s.origin}|${s.kind}|${s.button ?? ""}`;
     const n = (seen.get(key) ?? 0) + 1;
     seen.set(key, n);
+    const arrived = s.kind !== prevKind;
+    prevKind = s.kind;
     if (s.kind === "nudge" && (nudgeOrigins.includes(s.origin) || s.origin === o.signinOrigin || (o.signinAltOrigins ?? []).includes(s.origin))) {
       // Signed in already; the IdP asks to register a passkey. Leave without registering:
       // exact skip labels, then "other options" once, then the device page once. Never "next".
@@ -247,10 +266,33 @@ export async function drive(d: DriverDeps, o: DriveOptions): Promise<DriveResult
     }
     if (s.kind === "picker" && onFamily) {
       if (!want || !d.pick) return { ok: false, reason: "account_picker_needs_expected_user", origin: s.origin };
+      if (++picks > MAX_PICKS) return { ok: false, reason: "account_picker_loop", origin: s.origin };
       const r = await d.pick(want);
       if (!r) return { ok: false, reason: "account_picker_no_match", origin: s.origin };
       d.log?.(r === "tile" ? "picked the expected account" : "chose: use another account");
       await d.sleep(1500);
+      continue;
+    }
+    if (s.kind === "bridge" && onFamily) {
+      // Entra's passkey bridge: Back is its only way out (to the picker). Bounded per visit and per run.
+      if (arrived) {
+        if (++bridgeVisits > MAX_BRIDGE_VISITS) return { ok: false, reason: "passkey_bridge_loop", origin: s.origin };
+        bridgeBacks = 0;
+        d.log?.(`passkey bridge page on ${s.origin}: going Back to the account picker, never using a passkey`);
+      }
+      if (bridgeBacks >= MAX_BRIDGE_BACKS) return { ok: false, reason: "passkey_bridge_no_back", origin: s.origin };
+      bridgeBacks++;
+      d.log?.(await d.click("back") ? `chose: back (${bridgeBacks}/${MAX_BRIDGE_BACKS})` : `no Back button yet (${bridgeBacks}/${MAX_BRIDGE_BACKS})`);
+      await d.sleep(1500);
+      continue;
+    }
+    if (s.kind === "credpicker" && onFamily) {
+      // "Choose a way to sign in": the password only. The code comes after it, on its own page.
+      if (++credPicks > 3) return { ok: false, reason: "stuck_on_credpicker", origin: s.origin };
+      let chosen = "";
+      for (const t of PASSWORD_WAY_LINKS) if (await d.click(t)) { chosen = t; break; }
+      if (chosen) { walking = false; prePasswordAsked = true; d.log?.(`chose: ${chosen}`); await d.sleep(1500); continue; }
+      await d.sleep(750);
       continue;
     }
     if (s.kind === "push" && onFamily && pushSince === undefined) pushSince = d.now();

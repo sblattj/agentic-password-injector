@@ -4,7 +4,7 @@ import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
 import { ConfigError, linkKeychains, load, pick, save, toggleTarget, validate, type Registry } from "../src/accounts/config.ts";
 import { loginArgs, parseDeviceFlow, parseUsage, parseWhoami } from "../src/accounts/kiro.ts";
-import { NUDGE_ORIGINS, PUSH_WAIT_MS, drive, pickExpr, stateExpr, type DriverDeps, type PageState } from "../src/accounts/drive.ts";
+import { MAX_BRIDGE_BACKS, MAX_BRIDGE_VISITS, MAX_PICKS, NUDGE_ORIGINS, PUSH_WAIT_MS, clickExpr, drive, pickExpr, stateExpr, type DriverDeps, type PageState } from "../src/accounts/drive.ts";
 import { homeConflict, loginAccount, pushWaitMs, reportNumber } from "../src/accounts/login.ts";
 import { bestOf } from "../src/accounts/cli.ts";
 
@@ -588,4 +588,86 @@ test("bestOf: skips rows marked as the same login as another", () => {
     { name: "me", loggedIn: true, usage: { used: 0, limit: 10000, left: 10000 }, sameAs: "svc" },
     { name: "svc", loggedIn: true, usage: { used: 100, limit: 10000, left: 9900 } },
   ])).toBe("svc");
+});
+
+// ── Entra's passkey bridge page (/bridge/fido): Back, the picker again, then the password ─────────
+
+test("stateExpr: the fido bridge page, the fido get page and 'Choose a way to sign in' each get their own kind", () => {
+  expect(classify(SIGNIN, "/organizations/bridge/fido", "").kind).toBe("bridge");
+  expect(classify(SIGNIN, "/organizations/bridge/fido", "Face, fingerprint, PIN or security key").kind).toBe("bridge");
+  expect(classify(SIGNIN, "/common/fido/get", "").kind).toBe("passkey");
+  expect(classify(SIGNIN, "/common/login", "Choose a way to sign in\nFace, fingerprint, PIN or security key\nUse my password").kind).toBe("credpicker");
+});
+
+test("clickExpr also reaches input[type=button] (the bridge page's Back is one)", () => {
+  expect(clickExpr("back")).toContain("input[type=button]");
+});
+
+/** Entra after the picker: the bridge page (Back works on the `backAfter`-th click), the picker, fido/get, the method list, password, code. */
+function bridgeFlow(o: { backAfter?: number; bridgeAgain?: boolean } = {}) {
+  let page = "picker", t = 0, done = false, backs = 0, bridges = 0;
+  const clicks: string[] = [], picks: string[] = [], fills: string[] = [], logs: string[] = [];
+  const kinds: Record<string, PageState> = {
+    picker: { origin: SIGNIN, kind: "picker" }, bridge: { origin: SIGNIN, kind: "bridge" },
+    fidoget: { origin: SIGNIN, kind: "passkey" }, methods: { origin: SIGNIN, kind: "credpicker" },
+    password: { origin: SIGNIN, kind: "password" }, otp: { origin: SIGNIN, kind: "otp" }, approved: { origin: APPROVE, kind: "approved" },
+  };
+  const labels: Record<string, string[]> = {
+    bridge: ["back"], fidoget: ["sign in another way", "cancel"],
+    methods: ["face, fingerprint, pin or security key", "use an app", "use my password"],
+    password: ["sign in another way", "sign in"], otp: ["verify"],
+  };
+  const d: DriverDeps = {
+    state: async () => kinds[page]!,
+    fill: async (f) => { fills.push(f); if (f === "password") page = "otp"; return { filled: true }; },
+    totp: async () => { fills.push("totp"); page = "approved"; done = true; return { filled: true }; },
+    click: async (x) => {
+      if (!(labels[page] ?? []).includes(x)) return false;
+      clicks.push(`${page}:${x}`);
+      if (page === "bridge" && x === "back" && ++backs >= (o.backAfter ?? 2)) { backs = 0; page = "picker"; }
+      else if (page === "fidoget" && x === "sign in another way") page = "methods";
+      else if (page === "methods" && x === "use my password") page = "password";
+      return true;
+    },
+    pick: async (u) => { picks.push(u); page = bridges === 0 || o.bridgeAgain ? (bridges++, "bridge") : "fidoget"; return "tile"; },
+    sleep: async (ms) => { t += ms; }, now: () => t, finished: () => done, log: (l) => logs.push(l),
+  };
+  return { d, clicks, picks, fills, logs };
+}
+
+test("drive: the fido bridge page is left by Back (retried), the same account picked again, then Use my password", async () => {
+  const { d, clicks, picks, fills } = bridgeFlow();
+  const r = await drive(d, { signinOrigin: SIGNIN, approveOrigins: [APPROVE], timeoutMs: 60_000, hasTotp: true, expectUser: "me@example.com" });
+  expect(r).toEqual({ ok: true });
+  expect(picks).toEqual(["me@example.com", "me@example.com"]);
+  expect(clicks).toEqual(["bridge:back", "bridge:back", "fidoget:sign in another way", "methods:use my password", "otp:verify"]);
+  expect(fills).toEqual(["password", "totp"]);
+  // Never a passkey, an app push or a security-info change on the way.
+  expect(clicks.some((c) => /face|use an app|cancel/.test(c))).toBe(false);
+});
+
+test("drive: a bridge page whose Back never works stops after a bounded number of tries", async () => {
+  const { d, clicks } = bridgeFlow({ backAfter: Infinity });
+  const r = await drive(d, { signinOrigin: SIGNIN, approveOrigins: [APPROVE], timeoutMs: 600_000, hasTotp: true, expectUser: "me@example.com" });
+  expect(r).toEqual({ ok: false, reason: "passkey_bridge_no_back", origin: SIGNIN });
+  expect(clicks.length).toBe(MAX_BRIDGE_BACKS);
+});
+
+test("drive: picker -> bridge -> Back -> picker -> bridge again cannot cycle forever", async () => {
+  const { d, picks } = bridgeFlow({ bridgeAgain: true });
+  const r = await drive(d, { signinOrigin: SIGNIN, approveOrigins: [APPROVE], timeoutMs: 600_000, hasTotp: true, expectUser: "me@example.com" });
+  expect(r).toEqual({ ok: false, reason: "passkey_bridge_loop", origin: SIGNIN });
+  expect(picks.length).toBeLessThanOrEqual(MAX_BRIDGE_VISITS + 1);
+});
+
+test("drive: an account picker that keeps coming back stops as account_picker_loop", async () => {
+  let t = 0, picks = 0;
+  const d: DriverDeps = {
+    state: async () => ({ origin: SIGNIN, kind: "picker" }), fill: async () => ({ filled: true }), totp: async () => ({ filled: true }),
+    click: async () => false, pick: async () => { picks++; return "tile"; },
+    sleep: async (ms) => { t += ms; }, now: () => t, finished: () => false,
+  };
+  const r = await drive(d, { signinOrigin: SIGNIN, approveOrigins: [APPROVE], timeoutMs: 600_000, hasTotp: true, expectUser: "me@example.com" });
+  expect(r).toEqual({ ok: false, reason: "account_picker_loop", origin: SIGNIN });
+  expect(picks).toBe(MAX_PICKS);
 });

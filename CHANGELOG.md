@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The page driver no longer stops on the IdP's passkey bridge page (`/bridge/fido`,
+  "Face, fingerprint, PIN or security key"), whose only way out is Back. It
+  presses Back (up to 4 times per visit, since the first press can land before
+  the page listens), answers the account picker with the same account again,
+  takes "Sign in another way" on `/fido/get`, then only "Use my password" on
+  "Choose a way to sign in". Bounded: at most 2 bridge visits and 6 picker
+  answers per run, then it stops with `passkey_bridge_loop`,
+  `passkey_bridge_no_back` or `account_picker_loop`. `clickExpr` also reaches
+  `input[type=button]` controls.
+
 ## [0.17.0] - 2026-12-13
 
 ### Fixed
