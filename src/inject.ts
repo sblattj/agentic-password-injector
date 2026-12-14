@@ -1,5 +1,6 @@
 import type { Send } from "./cdp.ts";
 import { CdpError } from "./cdp.ts";
+import { openSaveOfferQuieter } from "./saveOffer.ts";
 
 export interface InputInfo { sel: string; type: string; visible: boolean; idx: number; }
 
@@ -242,6 +243,26 @@ export async function typeIntoField(
   value: string,
   guard: PreInsertGuard = NO_GUARD,
   opts: TypeOptions = {},
+): Promise<void> {
+  // Issue #23: a browser password manager (Apple's iCloud Passwords) would offer
+  // to SAVE what we type once the page navigates. Quiet it in its own world before
+  // focus, and again after the insert. Never on the guard→insert path; never throws.
+  const quieter = await openSaveOfferQuieter(send);
+  try {
+    await quieter.apply();
+    await typeIntoFieldInner(send, selector, value, guard, opts);
+    await quieter.apply();
+  } finally {
+    quieter.close();
+  }
+}
+
+async function typeIntoFieldInner(
+  send: Send,
+  selector: string,
+  value: string,
+  guard: PreInsertGuard,
+  opts: TypeOptions,
 ): Promise<void> {
   const objectId = await resolveObjectId(send, selector);
   await send("Runtime.callFunctionOn", {

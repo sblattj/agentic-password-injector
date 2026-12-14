@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Fixes #23: a fill no longer makes Apple's iCloud Passwords extension offer
+  to save the password.** Its content script tracked every injected keystroke
+  and, when the page navigated after submit, asked its macOS helper to raise
+  "Save Password?"; on a sign-up or new-password form with no username box the
+  dialog also asked the human for a user name. Around every keystroke
+  (`typeIntoField`) the injector now turns that extension's own save flag off
+  in its isolated world on the tab and records the tracked pair as already
+  known (`src/saveOffer.ts`). Nothing is read back, the page's world is not
+  touched, and any failure leaves the fill as before. Opt out with
+  `APINJ_ALLOW_SAVE_OFFERS=1`. Proven on a local page in Helium with the
+  extension on: before the fix, submit raised the dialog in the helper's log;
+  with it, both a password-only sign-up form and a username + password form
+  stay quiet.
+
 ## [0.16.0] - 2026-12-13
 
 ### Added

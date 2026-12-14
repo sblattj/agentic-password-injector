@@ -113,6 +113,10 @@ Formats (`dashed`, `last4`, `first3`, `mid2`) are shaped inside the server so th
 
 With `CDP_ENDPOINTS` set, a `tabId` of `endpoint:<name>/<targetId>` reaches another browser's DevTools port. The model only picks a **name**; every URL comes from the server's environment, so a tool call cannot aim the server at a browser the operator did not configure (`resolveTabRef`, `src/endpoints.ts`). A bare id is looked up on the default browser only, never searched for elsewhere. An endpoint marked `?mode=read` is refused by every tool that takes a `tabId` (`endpoint_read_only`), and that refusal, like `unknown_endpoint`, happens **before** the vault is read or a dialog shown (`tabRefReason`). Past that point nothing changes: the origin gate, consent, loaderId guard and visibility checks run against the chosen browser exactly as they do against the default one.
 
+### 13. A browser password manager is not offered what the injector typed
+
+A password manager extension watches password boxes and, when the page moves on, offers to **save** what was typed. For an injected fill that is a native window over the human's screen, and on a sign-up or set-password form with no username box Apple's iCloud Passwords extension even asks the human to type a user name. So around every keystroke (`typeIntoField`, `src/inject.ts`) the injector finds that extension's isolated world on the tab and turns its own "offer to save" flag off, the same flag it sets for a page the human marked "never save", and records what it tracked as already known (`src/saveOffer.ts`). Nothing is read back but a status word; the page's world is untouched and its events still fire. Covered today: Apple's iCloud Passwords extension for Chromium (`pejdijmoenmkgeppbflobdenhhabjlaj`). A browser without it, or a future version that renames its variables, gets the fill exactly as before. The browser's own built-in save prompt is not involved: the injector does not fill through it. `APINJ_ALLOW_SAVE_OFFERS=1` turns this off.
+
 ---
 
 ## Non-goals and honest limitations
@@ -242,6 +246,7 @@ args = ["/path/to/agentic-password-injector/src/mcp.ts"]
 CDP_BASE = "http://127.0.0.1:9222"
 # APINJ_CONFIRM = "1"   # opt in to an Allow/Deny dialog per fill (default: auto-approve)
 # APINJ_CONSENT_TIMEOUT_S = "25"   # dialog gives up after this many seconds; keep it under the gateway timeout
+# APINJ_ALLOW_SAVE_OFFERS = "1"   # let a password manager extension offer to save injected fills (default: quieted)
 ```
 
 No secrets belong in that file — the server reads them from the vault at use time.
