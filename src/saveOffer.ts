@@ -66,17 +66,19 @@ export interface SaveOfferQuieter {
 const NOOP: SaveOfferQuieter = { apply: async () => 0, close: () => {} };
 
 /**
- * Find the extension's worlds on this tab (Runtime.enable replays every live
- * execution context as an event before it answers) and keep following new ones,
- * so a frame that loads mid-fill is covered on the next `apply`.
- *
- * A connection with no event stream (`send.on` absent, as in unit tests that pin
- * the exact CDP call order) gets a no-op and sends nothing.
+ * The extension's worlds seen on one CDP connection. Chrome replays every live
+ * execution context as an event only on the FIRST Runtime.enable of a
+ * connection; a second enable (the password step after the username step of one
+ * login) replays nothing. So the list lives as long as the connection's `send`,
+ * and its listener with it.
  */
-export async function openSaveOfferQuieter(send: Send, env: Record<string, string | undefined> = process.env): Promise<SaveOfferQuieter> {
-  if (saveOffersAllowed(env) || typeof send.on !== "function") return NOOP;
+const tracked = new WeakMap<Send, Map<number, true>>();
+
+function trackContexts(send: Send & { on: NonNullable<Send["on"]> }): { contexts: Map<number, true>; fresh: boolean } {
+  const have = tracked.get(send);
+  if (have) return { contexts: have, fresh: false };
   const contexts = new Map<number, true>();
-  const off = send.on((method, params) => {
+  send.on((method, params) => {
     if (method === "Runtime.executionContextCreated") {
       const c = params?.context;
       if (c && typeof c.id === "number" && c.origin === ICLOUD_PASSWORDS_EXTENSION_ORIGIN) contexts.set(c.id, true);
@@ -86,11 +88,30 @@ export async function openSaveOfferQuieter(send: Send, env: Record<string, strin
       contexts.clear();
     }
   });
-  try {
-    await send("Runtime.enable");
-  } catch {
-    off();
-    return NOOP;
+  tracked.set(send, contexts);
+  return { contexts, fresh: true };
+}
+
+/**
+ * Find the extension's worlds on this tab (the connection's first Runtime.enable
+ * replays every live execution context as an event before it answers) and keep
+ * following new ones for the connection's life, so a frame that loads mid-fill
+ * is covered on the next `apply`, and a second fill on the same connection sees
+ * the worlds the first one found.
+ *
+ * A connection with no event stream (`send.on` absent, as in unit tests that pin
+ * the exact CDP call order) gets a no-op and sends nothing.
+ */
+export async function openSaveOfferQuieter(send: Send, env: Record<string, string | undefined> = process.env): Promise<SaveOfferQuieter> {
+  if (saveOffersAllowed(env) || typeof send.on !== "function") return NOOP;
+  const { contexts, fresh } = trackContexts(send as Send & { on: NonNullable<Send["on"]> });
+  if (fresh) {
+    try {
+      await send("Runtime.enable");
+    } catch {
+      tracked.delete(send);
+      return NOOP;
+    }
   }
   return {
     async apply() {
@@ -107,6 +128,6 @@ export async function openSaveOfferQuieter(send: Send, env: Record<string, strin
       }
       return n;
     },
-    close: off,
+    close: () => {},
   };
 }

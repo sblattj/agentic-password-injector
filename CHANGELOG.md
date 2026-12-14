@@ -23,6 +23,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with it, both a password-only sign-up form and a username + password form
   stay quiet.
 
+### Added
+
+- **The field is marked `autocomplete="off"` before a fill** (username,
+  password and secret boxes; never a code box, never over the page's own
+  `off`, `new-password` or `one-time-code`), as a hint to other password
+  managers. Never `new-password`, which can open the browser's own "suggest a
+  strong password" bubble.
+- **A per-fill log** at `~/Library/Logs/agentic-password-injector/fills.jsonl`
+  (macOS; XDG state dir elsewhere; `APINJ_FILL_LOG=<path>|off`): one JSON row
+  per fill with the time, page host, field kind, whether it landed, the
+  autocomplete before and after, the MCP client name and version, and the
+  session and lane names when the environment has them. Never a value. So a
+  later save prompt can be matched to the fill that came before it.
+
 ## [0.16.0] - 2026-12-13
 
 ### Added

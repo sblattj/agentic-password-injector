@@ -527,7 +527,7 @@ export async function fillCredential(args: unknown, d: Deps = REAL_DEPS): Promis
       });
       if (!sel) return failWithHint("no_username_field", hint);
       await guard();
-      await d.typeIntoField(send, sel, cred.username, guard, { events });
+      await d.typeIntoField(send, sel, cred.username, guard, { events, kind: "username" });
       return { filled: true };
     }
 
@@ -538,7 +538,7 @@ export async function fillCredential(args: unknown, d: Deps = REAL_DEPS): Promis
     try { secret = await cred.getSecret(); } catch (e) { return fail(secretFailReason(e)); }
     try {
       await guard();
-      await d.typeIntoField(send, fields.pass, secret, guard, { events });
+      await d.typeIntoField(send, fields.pass, secret, guard, { events, kind: "password" });
     } finally { secret = ""; }
     return { filled: true };
   }, undefined, undefined, { needsPassword: field === "password" });
@@ -585,10 +585,10 @@ export async function login(args: unknown, d: Deps = REAL_DEPS): Promise<FillRes
       // is itself a round-trip the page can navigate under.
       if (fields.user) {
         await guard();
-        await d.typeIntoField(send, fields.user, cred.username, guard, { events });
+        await d.typeIntoField(send, fields.user, cred.username, guard, { events, kind: "username" });
       }
       await guard();
-      await d.typeIntoField(send, fields.pass, secret, guard, { events });
+      await d.typeIntoField(send, fields.pass, secret, guard, { events, kind: "password" });
     } finally {
       secret = ""; // drop the plaintext the moment the keystrokes are out
     }
@@ -649,7 +649,7 @@ export async function fillTotp(args: unknown, d: Deps = REAL_DEPS): Promise<Fill
     try { code = d.totpCode(seed); } catch { return fail("bad_totp_seed"); }
     try {
       await guard();
-      await d.typeIntoField(send, sel, code, guard);
+      await d.typeIntoField(send, sel, code, guard, { kind: "code" });
     } finally { code = ""; }
     // A sibling fill is reported by `gated` (siblingHost), not as a mapping.
     if (viaSibling || originMatches(bound, savedOriginFor(cred))) return { filled: true };
@@ -774,7 +774,7 @@ export async function fillSecret(args: unknown, d: Deps = REAL_DEPS): Promise<Fi
       }
       try {
         await guard();
-        await d.typeIntoField(send, sel, value, guard, { events });
+        await d.typeIntoField(send, sel, value, guard, { events, kind: "secret" });
       } finally { value = ""; }
       return { filled: true };
     },
@@ -891,7 +891,7 @@ async function fillCode(kind: "sms" | "email", args: unknown, d: Deps, c: CodeDe
       if (!sel) sel = chooseOtpField(await d.probeFields(send, OTP_ATTR, nextToken("otp")));
       if (!sel) return fail("no_otp_field");
       await guard();
-      await d.typeIntoField(send, sel, code, guard, { events });
+      await d.typeIntoField(send, sel, code, guard, { events, kind: "code" });
     } finally { code = ""; }
     return { filled: true };
   }, (_cred, bound) => c.confirm(promptKind, bound));

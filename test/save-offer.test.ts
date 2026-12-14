@@ -65,7 +65,7 @@ test("#23: typeIntoField quiets before focus and after the insert; the guard is 
   ]);
   expect(atGuard[atGuard.length - 1]).toBe("Runtime.callFunctionOn"); // the focus verification, then the guard, then insert
   expect(JSON.stringify(quietCalls(calls))).not.toContain(SECRET);
-  expect(listeners.size).toBe(0); // the context listener is released
+  expect(listeners.size).toBe(1); // one connection-scoped context listener
 });
 
 test("#23: a connection with no event stream sends nothing extra (the pinned call order holds)", async () => {
@@ -133,4 +133,21 @@ test("#23: QUIET_EXPR on a world without the extension's variables answers 'abse
   const ctx = extWorld("var unrelated=1;");
   expect(vm.runInContext(QUIET_EXPR, ctx)).toBe("absent");
   expect(vm.runInContext("typeof g_selectedPassword", ctx)).toBe("undefined");
+});
+
+test("#23: a second fill on the SAME connection still quiets (Chrome replays contexts only on the first Runtime.enable)", async () => {
+  const { send, calls, listeners } = mkEventSend();
+  // Model Chrome: replay only on the first enable.
+  let enabled = 0;
+  const base = send;
+  const once = (async (m: string, p: any = {}) => {
+    if (m === "Runtime.enable" && enabled++ > 0) { calls.push({ method: m, params: p }); return {}; }
+    return base(m, p);
+  }) as Send;
+  once.on = base.on;
+  await typeIntoField(once, "#u", "me@example.test", undefined, {});
+  await typeIntoField(once, "#pw", SECRET, undefined, {});
+  expect(calls.filter((c) => c.method === "Runtime.enable").length).toBe(1);
+  expect(quietCalls(calls).length).toBe(4); // before + after, for each of the two fills
+  expect(listeners.size).toBe(1);
 });

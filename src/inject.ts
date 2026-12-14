@@ -1,6 +1,7 @@
 import type { Send } from "./cdp.ts";
 import { CdpError } from "./cdp.ts";
 import { openSaveOfferQuieter } from "./saveOffer.ts";
+import { buildFillRow, logFill, type FillKind } from "./fillLog.ts";
 
 export interface InputInfo { sel: string; type: string; visible: boolean; idx: number; }
 
@@ -235,7 +236,28 @@ const NO_GUARD: PreInsertGuard = async () => {};
 export interface TypeOptions {
   /** Fire a synthetic keydown/keypress/keyup/change burst after the insert. */
   events?: boolean;
+  /**
+   * What the caller is typing. When set, the field is marked autocomplete="off"
+   * before focus (not for codes), and one fill-log row is written (src/fillLog.ts).
+   */
+  kind?: "username" | "password" | "code" | "secret";
 }
+
+/**
+ * Runs on the resolved field, before focus. Marks it autocomplete="off" (a hint
+ * to password managers that this box is not one to remember) unless the page
+ * already said off, new-password or one-time-code, or the value is a code.
+ * Never "new-password" here: a focused new-password box can open the browser's
+ * own "suggest a strong password" bubble, a prompt of its own. Returns the
+ * page host, whether it is a password box, and the attribute before and after.
+ */
+export const MARK_FIELD = `function(kind){var r={host:'',pw:false,before:'',after:''};` +
+  `try{var d=this.ownerDocument;r.host=String((d&&d.location&&d.location.host)||'')}catch(_){}` +
+  `try{r.pw=String(this.type||'').toLowerCase()==='password';var a=this.getAttribute('autocomplete')||'';r.before=a;r.after=a;` +
+  `if(kind==='code')return r;var l=a.trim().toLowerCase();if(l==='off'||l==='new-password'||l==='one-time-code')return r;` +
+  `this.setAttribute('autocomplete','off');r.after='off'}catch(_){}return r}`;
+
+interface FillTrace { host: string; pw: boolean; before: string; after: string; inserted: boolean; landed: boolean }
 
 export async function typeIntoField(
   send: Send,
@@ -248,12 +270,27 @@ export async function typeIntoField(
   // to SAVE what we type once the page navigates. Quiet it in its own world before
   // focus, and again after the insert. Never on the guard→insert path; never throws.
   const quieter = await openSaveOfferQuieter(send);
+  const trace: FillTrace = { host: "", pw: false, before: "", after: "", inserted: false, landed: false };
+  let quieted = 0;
   try {
-    await quieter.apply();
-    await typeIntoFieldInner(send, selector, value, guard, opts);
-    await quieter.apply();
+    quieted = await quieter.apply();
+    await typeIntoFieldInner(send, selector, value, guard, opts, trace);
+    quieted = Math.max(quieted, await quieter.apply());
   } finally {
     quieter.close();
+    // One row per dispatched insert, landed or not; nothing typed = no row.
+    if (opts.kind && trace.inserted) {
+      const kind: FillKind = trace.pw
+        ? (trace.before.trim().toLowerCase() === "new-password" ? "new-password" : "password")
+        : opts.kind;
+      logFill(buildFillRow({
+        host: trace.host,
+        kind,
+        landed: trace.landed,
+        autocomplete: { before: trace.before, after: trace.after },
+        saveOffersQuieted: quieted,
+      }));
+    }
   }
 }
 
@@ -263,8 +300,24 @@ async function typeIntoFieldInner(
   value: string,
   guard: PreInsertGuard,
   opts: TypeOptions,
+  trace: FillTrace,
 ): Promise<void> {
   const objectId = await resolveObjectId(send, selector);
+  if (opts.kind) {
+    try {
+      const m = await send<{ result: { value?: Partial<FillTrace> } }>("Runtime.callFunctionOn", {
+        objectId,
+        functionDeclaration: MARK_FIELD,
+        arguments: [{ value: opts.kind }],
+        returnByValue: true,
+      });
+      const v = m?.result?.value ?? {};
+      trace.host = typeof v.host === "string" ? v.host : "";
+      trace.pw = v.pw === true;
+      trace.before = typeof v.before === "string" ? v.before : "";
+      trace.after = typeof v.after === "string" ? v.after : "";
+    } catch { /* a hint and a log field; never a reason not to fill */ }
+  }
   await send("Runtime.callFunctionOn", {
     objectId,
     functionDeclaration: FOCUS_AND_CLEAR,
@@ -281,6 +334,7 @@ async function typeIntoFieldInner(
   // Last possible moment. Throws (GateAbort) rather than returning, so there is
   // no branch in which the insert below runs on an unverified document.
   await guard();
+  trace.inserted = true;
   await send("Input.insertText", { text: value }); // real keystrokes; value never returned
   // A background tab (document.visibilityState 'hidden', e.g. any non-active tab
   // of a windowed browser) silently drops Input.insertText: focus checks pass and
@@ -290,6 +344,7 @@ async function typeIntoFieldInner(
     functionDeclaration: LANDED_CHECK,
     returnByValue: true,
   }).catch(() => null);
+  trace.landed = !(value.length > 0 && landed?.result?.value === false);
   if (value.length > 0 && landed?.result?.value === false) {
     throw new CdpError("input_dropped", `nothing landed in ${selector} (is the tab hidden?)`);
   }

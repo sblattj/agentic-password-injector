@@ -117,6 +117,11 @@ With `CDP_ENDPOINTS` set, a `tabId` of `endpoint:<name>/<targetId>` reaches anot
 
 A password manager extension watches password boxes and, when the page moves on, offers to **save** what was typed. For an injected fill that is a native window over the human's screen, and on a sign-up or set-password form with no username box Apple's iCloud Passwords extension even asks the human to type a user name. So around every keystroke (`typeIntoField`, `src/inject.ts`) the injector finds that extension's isolated world on the tab and turns its own "offer to save" flag off, the same flag it sets for a page the human marked "never save", and records what it tracked as already known (`src/saveOffer.ts`). Nothing is read back but a status word; the page's world is untouched and its events still fire. Covered today: Apple's iCloud Passwords extension for Chromium (`pejdijmoenmkgeppbflobdenhhabjlaj`). A browser without it, or a future version that renames its variables, gets the fill exactly as before. The browser's own built-in save prompt is not involved: the injector does not fill through it. `APINJ_ALLOW_SAVE_OFFERS=1` turns this off.
 
+Two smaller pieces ride along. Before focus, a username, password or secret box is marked `autocomplete="off"`, a hint to other password managers that this box is not one to remember. A box the page already marked `off`, `new-password` or `one-time-code` is left alone, and code fields are never touched. It is never set to `new-password`, because a focused `new-password` box can open the browser's own "suggest a strong password" bubble. And every fill writes one local log row, so a later save prompt (or any surprise after a fill) can be matched to the fill before it:
+
+- **Where:** `~/Library/Logs/agentic-password-injector/fills.jsonl` on macOS, `${XDG_STATE_HOME:-~/.local/state}/agentic-password-injector/fills.jsonl` elsewhere, or `APINJ_FILL_LOG=<path>` (`off` turns it off). Directory 0700, file 0600, JSON lines, append only.
+- **A row:** `at` (ISO time), `host` (the page host), `kind` (`username`, `password`, `new-password` when the page marked the box so, `code` or `secret`), `landed`, `autocomplete` `{before, after}`, `saveOffersQuieted` (extension worlds quieted), `client` `{name, version}` from the MCP `initialize`, `session` (`CLAUDE_CODE_SESSION_ID`) and `lane` (`FLEET_NAME`) when the server's environment has them, `pid` and `ppid`. Never a value, selector or URL path. A fill that typed nothing (the guard refused) writes no row.
+
 ---
 
 ## Non-goals and honest limitations
@@ -247,6 +252,7 @@ CDP_BASE = "http://127.0.0.1:9222"
 # APINJ_CONFIRM = "1"   # opt in to an Allow/Deny dialog per fill (default: auto-approve)
 # APINJ_CONSENT_TIMEOUT_S = "25"   # dialog gives up after this many seconds; keep it under the gateway timeout
 # APINJ_ALLOW_SAVE_OFFERS = "1"   # let a password manager extension offer to save injected fills (default: quieted)
+# APINJ_FILL_LOG = "off"   # per-fill log rows (no values); default ~/Library/Logs/agentic-password-injector/fills.jsonl
 ```
 
 No secrets belong in that file — the server reads them from the vault at use time.
