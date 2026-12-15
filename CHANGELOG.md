@@ -7,9 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.1] - 2026-12-14
+
 ### Fixed
 
-- The page driver no longer stops on the IdP's passkey bridge page (`/bridge/fido`,
+- **Fixes #24: the page driver no longer stops on the IdP's passkey bridge
+  page** (`/bridge/fido`,
   "Face, fingerprint, PIN or security key"), whose only way out is Back. It
   presses Back (up to 4 times per visit, since the first press can land before
   the page listens), answers the account picker with the same account again,
