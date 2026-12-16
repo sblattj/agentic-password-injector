@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.1] - 2026-12-16
+
 ### Fixed
 
 - **Fixes #27: `fill_totp` finds a seed saved as `apinj-totp:<site>-<username>`.**
