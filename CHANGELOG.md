@@ -7,7 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.18.1] - 2026-12-16
+## [0.18.2] - 2026-12-16
+
+### Fixed
+
+- The #27 fix ships to npm. v0.18.1 never published: its new keychain tests
+  needed macOS `security`, and the publish job runs on Linux. They now run on
+  macOS only, and the name lookup is also tested with a stubbed `security` on
+  every platform.
+
+## [0.18.1] - 2026-12-16 (not published to npm; use 0.18.2)
 
 ### Fixed
 
