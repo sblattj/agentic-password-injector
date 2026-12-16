@@ -12,7 +12,8 @@ import { messagesSource } from "./codes/messages.ts";
 import type { CodeSource } from "./codes/types.ts";
 import { tabRefReason } from "./endpoints.ts";
 import { submitFallbackMs, submitLogin } from "./submit.ts";
-import { GateAbort, fail, gatedOnOrigin, type FillResult, type Guard } from "./gated.ts";
+import { GateAbort, fail, gatedOnOrigin, type FillResult, type GateDeps, type Guard } from "./gated.ts";
+import { frontTab } from "./front.ts";
 import { drawHiddenForm, type HiddenFormReport } from "./hiddenForm.ts";
 import { VISIBLE_FN, detectLoginFields, inspectField, typeIntoField, type TypeOptions } from "./inject.ts";
 import { SECRET_FORMATS, isSecretFormat, shape, type SecretFormat } from "./secret.ts";
@@ -36,6 +37,8 @@ export interface Deps {
   resolveCredential: (domain: string, opts: { name?: string }) => Promise<Resolved>;
   resolveTarget: (tabId: string) => Promise<{ wsUrl: string; url: string }>;
   withConn: <T>(wsUrl: string, fn: (send: Send) => Promise<T>) => Promise<T>;
+  /** Issue #26: front a hidden tab for one retry of a dropped fill (see `GateDeps.front`). Absent = never fronted. */
+  front?: GateDeps["front"];
   getOrigin: (send: Send) => Promise<string>;
   /** Browser-side identity of the CURRENT document load — the anti-TOCTOU token. */
   getLoaderId: (send: Send) => Promise<string>;
@@ -84,6 +87,7 @@ export const REAL_DEPS: Deps = {
   resolveSecret: keychainSecret,
   resolveTarget,
   withConn,
+  front: (tabId, send) => frontTab(tabId, send),
   getOrigin,
   getLoaderId,
   // Auto-approve unless the user opted into the dialog (`APINJ_CONFIRM=1`).

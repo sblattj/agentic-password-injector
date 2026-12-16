@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Fixes #25: the default browser store order follows `CDP_BROWSER_APP`.**
+  With `APINJ_BROWSER_STORES` unset, the store of the browser `CDP_BROWSER_APP`
+  names (`Vivaldi`, `Helium` or `Arc`; case, spaces and `.app` tolerated) is read
+  first, then the rest of Helium, Vivaldi (`Vivaldi` gives vivaldi, helium;
+  `Arc` gives arc, helium, vivaldi). Unset or another browser keeps helium,
+  vivaldi, with no error. `APINJ_BROWSER_STORES` still wins and still fails loud
+  on an unknown name. New `cdpBrowserStore` and `defaultStoreOrder`;
+  `parseStoreOrder` takes the app as an optional second argument.
+- The `apinj-accounts` browser follows `CDP_BROWSER_APP` too:
+  `APINJ_ACCOUNTS_BROWSER`, else `/Applications/<App>.app/Contents/MacOS/<App>`
+  when it exists, else Vivaldi as before.
+
+### Fixed
+
+- **Fixes #26: a fill into a background tab no longer ends at `input_dropped`.**
+  When the keystrokes land nothing and the tab reads hidden, the fill brings its
+  own tab to the front, re-runs the origin and `loaderId` guard, retries once,
+  and always activates the tab that was in front before (`frontTab`,
+  `src/front.ts`, wired into `gatedOnOrigin` as `GateDeps.front`). It fronts
+  only when it can name a visible tab to give the front back to, waits at most
+  3 s, and never loops; a fill that landed this way returns `fronted: true`.
+
 ## [0.17.1] - 2026-12-14
 
 ### Fixed

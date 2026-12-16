@@ -11,6 +11,7 @@ import { type CdpError, type Send } from "./cdp.ts";
 import { type ConsentOutcome, type PromptKind, confirmKind, dialogRequired } from "./consent.ts";
 import { tabRefReason } from "./endpoints.ts";
 import { GateAbort, fail, gatedOnOrigin, type FillResult, type GateDeps, type Guard } from "./gated.ts";
+import { frontTab } from "./front.ts";
 import { typeIntoField } from "./inject.ts";
 import { totpCode } from "./totp.ts";
 import { isValidSecretName, normalizeSaveOrigin } from "./validate.ts";
@@ -153,6 +154,7 @@ let realDeps: TotpSaveDeps | null = null;
 export function realTotpSaveDeps(): TotpSaveDeps {
   return realDeps ??= {
     resolveTarget, withConn, getOrigin, getLoaderId,
+    front: (tabId, send) => frontTab(tabId, send),
     confirm: async (kind, origin, name) => !dialogRequired() || confirmKind(kind, origin, name),
     hasTotp: (name) => keychainHasTotp(name),
     storeTotp: (e) => keychainStoreTotp(e),

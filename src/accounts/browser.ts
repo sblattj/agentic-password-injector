@@ -14,10 +14,22 @@ import { join } from "node:path";
 
 export const DEFAULT_BROWSER = "/Applications/Vivaldi.app/Contents/MacOS/Vivaldi";
 
+/**
+ * The binary of the app `CDP_BROWSER_APP` names (`Vivaldi`, `Helium.app`), when it is installed in /Applications
+ * (issue #25). A name with a slash or a leading dot is never turned into a path.
+ */
+export function cdpBrowserBinary(app: string | undefined, exists: (p: string) => boolean = existsSync): string | null {
+  const n = (app ?? "").trim().replace(/\.app$/i, "").trim();
+  if (!n || n.includes("/") || n.startsWith(".")) return null;
+  const p = `/Applications/${n}.app/Contents/MacOS/${n}`;
+  return exists(p) ? p : null;
+}
+
 export interface AccountBrowser { base: string; proc: ChildProcess; stop: () => void }
 
-export function browserBinary(env: Record<string, string | undefined> = process.env): string {
-  return env.APINJ_ACCOUNTS_BROWSER || DEFAULT_BROWSER;
+/** `APINJ_ACCOUNTS_BROWSER`, else the `CDP_BROWSER_APP` browser's binary when installed, else `DEFAULT_BROWSER`. */
+export function browserBinary(env: Record<string, string | undefined> = process.env, exists: (p: string) => boolean = existsSync): string {
+  return env.APINJ_ACCOUNTS_BROWSER || cdpBrowserBinary(env.CDP_BROWSER_APP, exists) || DEFAULT_BROWSER;
 }
 
 async function probe(base: string): Promise<boolean> {

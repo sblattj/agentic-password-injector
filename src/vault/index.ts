@@ -9,16 +9,42 @@ export type BrowserStore = "helium" | "vivaldi" | "arc" | "bitwarden";
  * `bitwarden` (issue #22) is opt-in only: read through `bw serve`, never in the default order.
  */
 export const KNOWN_STORES: readonly BrowserStore[] = ["helium", "vivaldi", "arc", "bitwarden"];
-/** What is read when `APINJ_BROWSER_STORES` is unset: Helium, then Vivaldi. Arc and Bitwarden are not read by default. */
+/**
+ * What is read when `APINJ_BROWSER_STORES` is unset and `CDP_BROWSER_APP` names no browser store: Helium, then
+ * Vivaldi. Arc and Bitwarden are not read by default.
+ */
 export const DEFAULT_STORE_ORDER: readonly BrowserStore[] = ["helium", "vivaldi"];
+/** The browser stores `CDP_BROWSER_APP` can name. Bitwarden is not a browser, so it never comes from there. */
+const BROWSER_APP_STORES: readonly BrowserStore[] = ["helium", "vivaldi", "arc"];
+
+/**
+ * The store `CDP_BROWSER_APP` (the browser the agent drives, e.g. `Vivaldi`) names, or null (issue #25). Case,
+ * surrounding spaces and a trailing `.app` are tolerated. Any other value (another browser, a path) is null, never an
+ * error: the variable belongs to the machine, not to this tool.
+ */
+export function cdpBrowserStore(app: string | undefined): BrowserStore | null {
+  const n = (app ?? "").trim().toLowerCase().replace(/\.app$/, "").trim();
+  return BROWSER_APP_STORES.find((s) => s === n) ?? null;
+}
+
+/**
+ * The order read when `APINJ_BROWSER_STORES` is unset (issue #25): the CDP browser's own store first, then the rest
+ * of `DEFAULT_STORE_ORDER` (`Vivaldi` gives vivaldi, helium; `Arc` gives arc, helium, vivaldi, since naming Arc as
+ * the browser opts it in). No recognised `CDP_BROWSER_APP` gives `DEFAULT_STORE_ORDER`.
+ */
+export function defaultStoreOrder(cdpBrowserApp?: string): BrowserStore[] {
+  const first = cdpBrowserStore(cdpBrowserApp);
+  return first ? [first, ...DEFAULT_STORE_ORDER.filter((s) => s !== first)] : [...DEFAULT_STORE_ORDER];
+}
 
 /**
  * Parse `APINJ_BROWSER_STORES` (a comma list from helium,vivaldi,arc,bitwarden). Unset or blank
- * means the default order (helium, vivaldi; arc only when listed). An unknown or duplicated name throws: a typo must not
+ * means the default order (`defaultStoreOrder(cdpBrowserApp)`: the `CDP_BROWSER_APP` browser first, else helium,
+ * vivaldi; arc only when listed or named). An unknown or duplicated name throws: a typo must not
  * silently drop the store the user meant to read first.
  */
-export function parseStoreOrder(raw: string | undefined): BrowserStore[] {
-  if (raw === undefined || raw.trim() === "") return [...DEFAULT_STORE_ORDER];
+export function parseStoreOrder(raw: string | undefined, cdpBrowserApp?: string): BrowserStore[] {
+  if (raw === undefined || raw.trim() === "") return defaultStoreOrder(cdpBrowserApp);
   const out: BrowserStore[] = [];
   for (const part of raw.split(",")) {
     const n = part.trim().toLowerCase();
@@ -42,7 +68,7 @@ type Backends = {
 export type Resolved = { cred: Cred; backend: BrowserStore | "keychain" } | { found: false; tried: string[] };
 
 /**
- * Resolution order is Helium, Vivaldi (overridable with `APINJ_BROWSER_STORES`, which can also add Arc), then Keychain, with two rules the caller depends on:
+ * Resolution order is the `CDP_BROWSER_APP` browser's store first, else Helium, Vivaldi (overridable with `APINJ_BROWSER_STORES`, which can also add Arc), then Keychain, with two rules the caller depends on:
  *
  * 1. `name` SELECTS. When it is supplied the returned credential must be the one
  *    the name identifies: a browser row whose username is `name`, or the Keychain
@@ -100,6 +126,6 @@ export function productionBackends(order: readonly BrowserStore[], bitwarden: No
 }
 
 export async function resolveCredential(domain: string, opts: { name?: string } = {}): Promise<Resolved> {
-  const order = parseStoreOrder(process.env.APINJ_BROWSER_STORES);
+  const order = parseStoreOrder(process.env.APINJ_BROWSER_STORES, process.env.CDP_BROWSER_APP);
   return resolveCredentialWith(productionBackends(order), domain, opts, order);
 }

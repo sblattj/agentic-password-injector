@@ -15,6 +15,11 @@ export interface GateDeps {
   withConn: <T>(wsUrl: string, fn: (send: Send) => Promise<T>) => Promise<T>;
   getOrigin: (send: Send) => Promise<string>;
   getLoaderId: (send: Send) => Promise<string>;
+  /**
+   * Issue #26: bring a hidden tab to the front for one retry of a fill whose input was dropped. Returns null when it
+   * did not front (tab not hidden, no tab to give the front back to). Absent = never fronted.
+   */
+  front?: (tabId: string, send: Send) => Promise<{ restore: () => Promise<boolean> } | null>;
 }
 
 export type FillResult = {
@@ -29,6 +34,8 @@ export type FillResult = {
   mappedOrigin?: string;
   /** Set when the tab matched a host on the credential's stored sibling list, not its saved origin (issue #12). */
   siblingHost?: string;
+  /** Issue #26: the input landed only after the tab was brought to the front; the previous front tab was given back. */
+  fronted?: boolean;
 };
 
 export const fail = (reason: string): FillResult => ({ filled: false, reason });
@@ -150,7 +157,23 @@ export async function gatedOnOrigin(
       // ones inside `run`.
       try { await guard(); } catch (e) { return fail((e as GateAbort).reason); }
 
-      return await run(send, guard, bound);
+      try {
+        return await run(send, guard, bound);
+      } catch (e) {
+        // Issue #26: a background tab dropped the keystrokes. Front it, re-check the
+        // guard (the tab is still the tab the human authorised), retry the run once,
+        // and always give the front back. No front = the original failure.
+        if ((e as CdpError)?.code !== "input_dropped" || !d.front) throw e;
+        const fronted = await d.front(tabId, send).catch(() => null);
+        if (!fronted) throw e;
+        try {
+          await guard();
+          const r = await run(send, guard, bound);
+          return r.filled ? { ...r, fronted: true } : r;
+        } finally {
+          await fronted.restore().catch(() => false);
+        }
+      }
     });
   } catch (e) {
     // Nothing past the gate should throw, but a socket death mid-flight must not

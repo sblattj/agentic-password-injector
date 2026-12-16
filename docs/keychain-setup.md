@@ -1,7 +1,8 @@
 # Keychain credential setup
 
 Credentials can come from these backends, tried in this order: **Helium**'s
-saved-login database, **Vivaldi**'s, **Arc**'s (all read automatically, no setup;
+saved-login database, then **Vivaldi**'s (read automatically, no setup; the browser
+`CDP_BROWSER_APP` names is read first; **Arc** only when listed or named there;
 set `APINJ_BROWSER_STORES` to reorder or drop them), and the **macOS Keychain** (set up by hand, below).
 
 ## The origin is required
