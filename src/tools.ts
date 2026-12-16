@@ -21,7 +21,7 @@ import { totpCode } from "./totp.ts";
 import { resolveCredential, type Resolved } from "./vault/index.ts";
 import {
   isCodeOnly, isStorablePassword, isStorableUsername, keychainExisting, keychainHasTotp, keychainSecret, keychainStore,
-  keychainSiblingHosts, keychainTotpEntry, keychainTotpSeed, type NewCredential, type SecretEntry,
+  keychainSiblingHosts, keychainTotpEntry, keychainTotpName, keychainTotpSeed, type NewCredential, type SecretEntry,
 } from "./vault/keychain.ts";
 import { siblingHint, siblingOrigins } from "./siblings.ts";
 import type { Cred } from "./vault/chromium.ts";
@@ -63,6 +63,12 @@ export interface Deps {
    */
   keychainTotpEntry?: (name: string) => { origin: string; fill: string[] } | null;
   /**
+   * Issue #27: the `apinj-totp:` entry name that holds the seed for (domain, name):
+   * the exact name first, then `<site>-<name>` aliases whose stored account is
+   * `name`. Attributes only. Absent = the exact name (`name ?? domain`).
+   */
+  keychainTotpName?: (domain: string, name?: string) => string | null;
+  /**
    * The credential's stored sibling-host list (issue #12), keyed by its SAVED
    * origin, attributes only. Optional so older test doubles keep the old
    * behaviour; every entry is re-checked by `siblingOrigins` before use.
@@ -101,6 +107,7 @@ export const REAL_DEPS: Deps = {
   keychainHasTotp,
   keychainTotpSeed,
   keychainTotpEntry: (name) => keychainTotpEntry(name),
+  keychainTotpName: (domain, name) => keychainTotpName(domain, name),
   siblingHosts: (savedOrigin) => keychainSiblingHosts(savedOrigin),
   log: (line) => console.error(line),
   drawHiddenForm: (send) => drawHiddenForm(send),
@@ -313,7 +320,7 @@ export async function listCredentials(args: unknown, d: Deps = REAL_DEPS): Promi
   // same way: a locked keychain is a status, not a crash.
   let has_totp: boolean;
   // A backend that knows it from its own metadata (Bitwarden) says so; else the Keychain.
-  try { has_totp = r.cred.hasTotp ?? d.keychainHasTotp(name ?? domain); }
+  try { has_totp = r.cred.hasTotp ?? (d.keychainTotpName ? d.keychainTotpName(domain, name) !== null : d.keychainHasTotp(name ?? domain)); }
   catch (e) { return { credentials: [], reason: vaultFailReason(e) }; }
   let sibling_hosts: string[] = [];
   if (d.siblingHosts && r.cred.origin) {
@@ -617,7 +624,15 @@ export async function fillTotp(args: unknown, d: Deps = REAL_DEPS): Promise<Fill
   const selector = typeof a.selector === "string" && a.selector ? a.selector : null;
   const domain = typeof a.domain === "string" ? a.domain : "";
   const name = typeof a.name === "string" ? a.name : undefined;
-  const entryName = name ?? domain;
+  let entryName = name ?? domain;
+
+  // Issue #27: a seed saved as `apinj-totp:<site>-<name>` belongs to this fill
+  // too. Resolved once, attributes only, before the mapping and the seed read
+  // below, so both use the same entry. A fault is a fault, not "no seed".
+  if (d.keychainTotpName && isValidDomain(domain)) {
+    try { entryName = d.keychainTotpName(domain, name) ?? entryName; }
+    catch (e) { return fail(vaultFailReason(e)); }
+  }
 
   // Issue #10: the enrol confirm box often sits on another origin than the
   // login. The seed's entry may carry a STORED mapping (where it was enrolled,

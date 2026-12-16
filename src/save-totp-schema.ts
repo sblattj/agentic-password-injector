@@ -17,7 +17,7 @@ export const SAVE_TOTP_META = {
     type: "object",
     properties: {
       tabId: { type: "string", description: "CDP target id of the enrolment tab" },
-      name: { type: "string", description: "Entry name ([a-z0-9][a-z0-9._-], max 64); stored as apinj-totp:<name>. Use the credential's name so fill_totp finds it" },
+      name: { type: "string", description: "Entry name ([a-z0-9][a-z0-9._-], max 64); stored as apinj-totp:<name>. Use the credential's name (or <site>-<username>, e.g. github-alice) so fill_totp finds it" },
       origin: { type: "string", description: "The enrolment page's origin, e.g. https://account.example.com; must match the tab" },
       account: { type: "string", description: "Account label stored with the seed (default: name)" },
       selector: { type: "string", description: "CSS selector of the element holding the key, the otpauth:// link, or the QR image" },

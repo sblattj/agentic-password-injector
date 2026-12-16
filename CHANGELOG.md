@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Fixes #27: `fill_totp` finds a seed saved as `apinj-totp:<site>-<username>`.**
+  With a `name`, when `apinj-totp:<name>` is missing, the lookup tries
+  `<site>-<name>`, `<registrable domain>-<name>` and `<domain>-<name>`
+  (`github-alice` for `github.com`) and takes one only when its stored account is
+  `<name>`. `list_credentials` reports `has_totp` from the same lookup. Attributes
+  only; the seed is still read only inside the gate. With no `name`, nothing
+  changes. New `keychainTotpName`.
+
 ## [0.18.0] - 2026-12-16
 
 ### Added

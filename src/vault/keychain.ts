@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import type { Cred } from "./chromium.ts";
 import { CdpError } from "../cdp.ts";
 import { normalizeSaveOrigin } from "../validate.ts";
-import { checkSiblingList, listableHost } from "../siblings.ts";
+import { checkSiblingList, listableHost, registrableDomain } from "../siblings.ts";
 
 // Keychain-backed credentials must carry the origin they are bound to, stored in
 // the generic-password *comment* attribute (`-j`). Without it the origin gate has
@@ -341,6 +341,32 @@ const kcArgs = (io: TotpIo) => (io.keychain ? [io.keychain] : []);
  */
 export function keychainHasTotp(name: string, io: TotpIo = {}): boolean {
   return securityRun(["find-generic-password", "-s", totpSvc(name), ...kcArgs(io)], io.run) !== null;
+}
+
+/**
+ * The `apinj-totp:` entry name that holds the seed for this fill, or null
+ * (issue #27). ATTRIBUTES ONLY: nothing here reads the seed.
+ *
+ * The exact entry comes first and is all there is with no `name`:
+ * `apinj-totp:<name>`, else `apinj-totp:<domain>`, as before. With a `name`,
+ * seeds are also often saved as `<site>-<name>` (`github-alice`), because one
+ * site can have several accounts. Those aliases are tried next:
+ * `<site>-<name>`, `<registrable domain>-<name>`, `<domain>-<name>`, and one is
+ * taken ONLY when its stored account is `name` (`-a` on the lookup): an
+ * alias-shaped entry saved for another account never answers for this one.
+ */
+export function keychainTotpName(domain: string, name?: string, io: TotpIo = {}): string | null {
+  const exact = name ?? domain;
+  if (securityRun(["find-generic-password", "-s", totpSvc(exact), ...kcArgs(io)], io.run) !== null) return exact;
+  if (!name || !isStorableUsername(name)) return null;
+  const host = domain.toLowerCase();
+  const reg = registrableDomain(host);
+  const site = reg ? reg.slice(0, reg.indexOf(".") === -1 ? undefined : reg.indexOf(".")) : null;
+  const aliases = [...new Set([site, reg, host].filter((s): s is string => !!s).map((s) => `${s}-${name}`))];
+  for (const alias of aliases) {
+    if (securityRun(["find-generic-password", "-s", totpSvc(alias), "-a", name, ...kcArgs(io)], io.run) !== null) return alias;
+  }
+  return null;
 }
 
 /** Reads the base32 TOTP seed. NEVER let the return value cross a tool boundary. */
