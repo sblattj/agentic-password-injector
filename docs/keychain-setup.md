@@ -108,7 +108,11 @@ prefix, keyed by the same `<name>`. With a `name`, `fill_totp` also finds a
 seed saved as `apinj-totp:<site>-<name>` (`github-alice` for `github.com`; also
 `<registrable domain>-<name>` and `<domain>-<name>`) when the exact
 `apinj-totp:<name>` is missing, but only if that entry's account (`-a`) is
-`<name>`, so a seed saved for another account is never used. While enrolling, let the agent store it
+`<name>`, so a seed saved for another account is never used. With no `name`,
+when `apinj-totp:<domain>` is missing, it uses the seed of the login the domain
+resolved to (`apinj-totp:<username>` or `<site>-<username>`), only if the
+entry's account is that username AND its stored origin (`-j`) is on the
+credential's site. While enrolling, let the agent store it
 with `save_totp` (below): it reads the key straight from the page, so it never
 passes through the model. To store one by hand, keep the seed off every command
 line: any local user can read another process's arguments with `ps`, and a

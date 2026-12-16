@@ -359,14 +359,44 @@ export function keychainTotpName(domain: string, name?: string, io: TotpIo = {})
   const exact = name ?? domain;
   if (securityRun(["find-generic-password", "-s", totpSvc(exact), ...kcArgs(io)], io.run) !== null) return exact;
   if (!name || !isStorableUsername(name)) return null;
-  const host = domain.toLowerCase();
-  const reg = registrableDomain(host);
-  const site = reg ? reg.slice(0, reg.indexOf(".") === -1 ? undefined : reg.indexOf(".")) : null;
-  const aliases = [...new Set([site, reg, host].filter((s): s is string => !!s).map((s) => `${s}-${name}`))];
-  for (const alias of aliases) {
+  for (const alias of totpAliases(domain, name)) {
     if (securityRun(["find-generic-password", "-s", totpSvc(alias), "-a", name, ...kcArgs(io)], io.run) !== null) return alias;
   }
   return null;
+}
+
+/** `<site>-<name>`, `<registrable domain>-<name>`, `<domain>-<name>`, deduped (issue #27). */
+function totpAliases(domain: string, name: string): string[] {
+  const host = domain.toLowerCase();
+  const reg = registrableDomain(host);
+  const site = reg ? reg.slice(0, reg.indexOf(".") === -1 ? undefined : reg.indexOf(".")) : null;
+  return [...new Set([site, reg, host].filter((s): s is string => !!s).map((s) => `${s}-${name}`))];
+}
+
+/**
+ * Issue #28: with NO `name`, the seed of the login the domain RESOLVED to.
+ * ATTRIBUTES ONLY. The caller never named this entry, so it is held to more
+ * than `keychainTotpName`: `apinj-totp:<username>` and each `<site>-<username>`
+ * alias count only when the entry's stored account is `username` (`-a`) AND its
+ * stored origin is on the same registrable domain as the credential's origin.
+ * A same-named seed enrolled for another site or another account is skipped.
+ */
+export function keychainTotpNameForLogin(domain: string, username: string, credOrigin: string, io: TotpIo = {}): string | null {
+  if (!isStorableUsername(username)) return null;
+  const site = siteOf(credOrigin);
+  if (!site) return null;
+  for (const n of [username, ...totpAliases(domain, username)]) {
+    const attrs = securityRun(["find-generic-password", "-s", totpSvc(n), "-a", username, ...kcArgs(io)], io.run);
+    if (attrs === null) continue;
+    if (siteOf(parseComment(attrs).origin) === site) return n;
+  }
+  return null;
+}
+
+function siteOf(origin: string): string | null {
+  const o = normalizeSaveOrigin(origin);
+  if (!o) return null;
+  try { return registrableDomain(new URL(o).hostname); } catch { return null; }
 }
 
 /** Reads the base32 TOTP seed. NEVER let the return value cross a tool boundary. */

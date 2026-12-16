@@ -47,6 +47,33 @@ test("keychainTotpName: a locked keychain is a fault, not a miss", () => {
   expect(() => kc.keychainTotpName("github.com", "alice", { run })).toThrow();
 });
 
+test("keychainTotpNameForLogin: account must match and the stored origin must be on the same site", () => {
+  const entries: Record<string, { acct: string; icmt: string }> = {
+    "apinj-totp:carol": { acct: "carol", icmt: "https://github.com" },
+    "apinj-totp:gina": { acct: "someone-else", icmt: "https://github.com" },
+    "apinj-totp:frank": { acct: "frank", icmt: "https://other.example.org" },
+    "apinj-totp:github-alice": { acct: "alice", icmt: "https://github.com" },
+    "apinj-totp:ivan": { acct: "ivan", icmt: "https://gist.github.com" },
+  };
+  const argv: string[][] = [];
+  const run = (args: string[]) => {
+    argv.push(args);
+    const s = args[args.indexOf("-s") + 1];
+    const a = args.includes("-a") ? args[args.indexOf("-a") + 1] : undefined;
+    const e = entries[s];
+    if (e && (a === undefined || e.acct === a)) return `"acct"<blob>="${e.acct}"\n"icmt"<blob>="${e.icmt}"\n"svce"<blob>="${s}"\n`;
+    throw Object.assign(new Error("not found"), { status: 44 });
+  };
+  const f = (u: string) => kc.keychainTotpNameForLogin("github.com", u, "https://github.com", { run });
+  expect(f("carol")).toBe("carol");
+  expect(f("alice")).toBe("github-alice");
+  expect(f("ivan")).toBe("ivan");
+  expect(f("gina")).toBeNull();
+  expect(f("frank")).toBeNull();
+  expect(f("nobody")).toBeNull();
+  expect(argv.some((a) => a.includes("-w") || a.includes("-g"))).toBe(false);
+});
+
 // ── End to end on a throwaway keychain (macOS only: needs `security`) ─────────
 
 const isMac = process.platform === "darwin";
@@ -66,6 +93,9 @@ beforeAll(() => {
   // An alias-shaped entry whose ACCOUNT is someone else: must never be used for alice's sibling bob.
   kc.keychainStoreTotp({ name: "github-bob", account: "mallory", origin: "https://github.com", seed: OTHER_FAKE_SEED }, io);
   kc.keychainStoreTotp({ name: "carol", account: "carol", origin: "https://github.com", seed: OTHER_FAKE_SEED }, io);
+  // Issue #28: entries an UNNAMED lookup must refuse for the resolved login.
+  kc.keychainStoreTotp({ name: "frank", account: "frank", origin: "https://other.example.org", seed: OTHER_FAKE_SEED }, io);
+  kc.keychainStoreTotp({ name: "gina", account: "someone-else", origin: "https://github.com", seed: OTHER_FAKE_SEED }, io);
 });
 afterAll(() => {
   if (!isMac) return;
@@ -93,6 +123,7 @@ function deps(username: string, seen: { seed: string | null }): Deps {
     keychainTotpSeed: (n) => kc.keychainTotpSeed(n, io),
     keychainTotpEntry: (n) => kc.keychainTotpEntry(n, io),
     keychainTotpName: (domain: string, name?: string) => kc.keychainTotpName(domain, name, io),
+    keychainTotpNameForLogin: (domain: string, username: string, origin: string) => kc.keychainTotpNameForLogin(domain, username, origin, io),
     sleep: async () => {},
   } as Deps;
 }
@@ -123,8 +154,39 @@ test("an alias-shaped entry stored for ANOTHER account is never used", async () 
   expect(seen.seed).toBeNull();
 });
 
-test("no name: the domain entry only, no alias guessing", async () => {
-  const seen = { seed: null as string | null };
-  expect(await fillTotp({ tabId: "T1", domain: "github.com", selector: "#otp" }, deps("alice", seen))).toEqual({ filled: false, reason: "no_totp" });
 });
+
+const UNNAMED = { tabId: "T1", domain: "github.com", selector: "#otp" };
+
+describe.skipIf(!isMac)("issue #28: no name, the seed of the RESOLVED login", () => {
+  test("finds the <site>-<username> seed of the login the domain resolved to", async () => {
+    const seen = { seed: null as string | null };
+    expect(await fillTotp(UNNAMED, deps("alice", seen))).toEqual({ filled: true });
+    expect(seen.seed).toBe(FAKE_SEED);
+  });
+
+  test("finds the apinj-totp:<username> seed when its account is that username", async () => {
+    const seen = { seed: null as string | null };
+    expect(await fillTotp(UNNAMED, deps("carol", seen))).toEqual({ filled: true });
+    expect(seen.seed).toBe(OTHER_FAKE_SEED);
+    expect((await listCredentials({ domain: "github.com" }, deps("carol", { seed: null }))).credentials[0]?.has_totp).toBe(true);
+  });
+
+  test("an entry under the username but saved for another ACCOUNT is refused", async () => {
+    const seen = { seed: null as string | null };
+    expect(await fillTotp(UNNAMED, deps("gina", seen))).toEqual({ filled: false, reason: "no_totp" });
+    expect(seen.seed).toBeNull();
+    expect((await listCredentials({ domain: "github.com" }, deps("gina", { seed: null }))).credentials[0]?.has_totp).toBe(false);
+  });
+
+  test("an entry under the username but enrolled on ANOTHER site is refused", async () => {
+    const seen = { seed: null as string | null };
+    expect(await fillTotp(UNNAMED, deps("frank", seen))).toEqual({ filled: false, reason: "no_totp" });
+    expect(seen.seed).toBeNull();
+  });
+
+  test("an alias-shaped entry for another account is still refused", async () => {
+    const seen = { seed: null as string | null };
+    expect(await fillTotp(UNNAMED, deps("bob", seen))).toEqual({ filled: false, reason: "no_totp" });
+  });
 });

@@ -21,7 +21,7 @@ import { totpCode } from "./totp.ts";
 import { resolveCredential, type Resolved } from "./vault/index.ts";
 import {
   isCodeOnly, isStorablePassword, isStorableUsername, keychainExisting, keychainHasTotp, keychainSecret, keychainStore,
-  keychainSiblingHosts, keychainTotpEntry, keychainTotpName, keychainTotpSeed, type NewCredential, type SecretEntry,
+  keychainSiblingHosts, keychainTotpEntry, keychainTotpName, keychainTotpNameForLogin, keychainTotpSeed, type NewCredential, type SecretEntry,
 } from "./vault/keychain.ts";
 import { siblingHint, siblingOrigins } from "./siblings.ts";
 import type { Cred } from "./vault/chromium.ts";
@@ -69,6 +69,11 @@ export interface Deps {
    */
   keychainTotpName?: (domain: string, name?: string) => string | null;
   /**
+   * Issue #28: with no `name`, the entry holding the seed of the login the domain
+   * resolved to (account must be its username, stored origin on its site).
+   */
+  keychainTotpNameForLogin?: (domain: string, username: string, credOrigin: string) => string | null;
+  /**
    * The credential's stored sibling-host list (issue #12), keyed by its SAVED
    * origin, attributes only. Optional so older test doubles keep the old
    * behaviour; every entry is re-checked by `siblingOrigins` before use.
@@ -108,6 +113,7 @@ export const REAL_DEPS: Deps = {
   keychainTotpSeed,
   keychainTotpEntry: (name) => keychainTotpEntry(name),
   keychainTotpName: (domain, name) => keychainTotpName(domain, name),
+  keychainTotpNameForLogin: (domain, username, origin) => keychainTotpNameForLogin(domain, username, origin),
   siblingHosts: (savedOrigin) => keychainSiblingHosts(savedOrigin),
   log: (line) => console.error(line),
   drawHiddenForm: (send) => drawHiddenForm(send),
@@ -215,7 +221,11 @@ async function gated(
   args: { tabId?: unknown; domain?: unknown; name?: unknown },
   run: (send: Send, cred: Cred, guard: Guard, boundOrigin: string, viaSibling: boolean) => Promise<FillResult>,
   consent?: (cred: Cred, boundOrigin: string) => Promise<boolean | ConsentOutcome>,
-  /** Extra origins from a STORED mapping (fill_totp only). Never from call args. */
+  /**
+   * Extra origins from a STORED mapping (fill_totp only). Never from call args.
+   * Runs once, after the credential resolved and before any connection; a
+   * throw is a vault fault and ends the fill with its reason.
+   */
   alsoAllow: (cred: Cred) => string[] = () => [],
   /** Issue #15: this fill types the PASSWORD, so a code-only entry is refused. */
   opts: { needsPassword?: boolean } = {},
@@ -258,7 +268,10 @@ async function gated(
     try { listed = d.siblingHosts(savedOrigin); siblings = siblingOrigins(savedOrigin, listed); }
     catch (e) { siblingFault = e; }
   }
-  const primary = [savedOrigin, ...alsoAllow(cred)];
+  let extra: string[];
+  try { extra = alsoAllow(cred); }
+  catch (e) { return fail(vaultFailReason(e)); }
+  const primary = [savedOrigin, ...extra];
   const isSibling = (bound: string) => !primary.some((o) => originMatches(bound, o)) && siblings.some((o) => originMatches(bound, o));
 
   // The human authorises the BOUND origin — the same value the gate enforces.
@@ -320,7 +333,7 @@ export async function listCredentials(args: unknown, d: Deps = REAL_DEPS): Promi
   // same way: a locked keychain is a status, not a crash.
   let has_totp: boolean;
   // A backend that knows it from its own metadata (Bitwarden) says so; else the Keychain.
-  try { has_totp = r.cred.hasTotp ?? (d.keychainTotpName ? d.keychainTotpName(domain, name) !== null : d.keychainHasTotp(name ?? domain)); }
+  try { has_totp = r.cred.hasTotp ?? (d.keychainTotpName ? totpEntryName(d, domain, name, r.cred) !== null : d.keychainHasTotp(name ?? domain)); }
   catch (e) { return { credentials: [], reason: vaultFailReason(e) }; }
   let sibling_hosts: string[] = [];
   if (d.siblingHosts && r.cred.origin) {
@@ -625,28 +638,25 @@ export async function fillTotp(args: unknown, d: Deps = REAL_DEPS): Promise<Fill
   const domain = typeof a.domain === "string" ? a.domain : "";
   const name = typeof a.name === "string" ? a.name : undefined;
   let entryName = name ?? domain;
-
-  // Issue #27: a seed saved as `apinj-totp:<site>-<name>` belongs to this fill
-  // too. Resolved once, attributes only, before the mapping and the seed read
-  // below, so both use the same entry. A fault is a fault, not "no seed".
-  if (d.keychainTotpName && isValidDomain(domain)) {
-    try { entryName = d.keychainTotpName(domain, name) ?? entryName; }
-    catch (e) { return fail(vaultFailReason(e)); }
-  }
-
-  // Issue #10: the enrol confirm box often sits on another origin than the
-  // login. The seed's entry may carry a STORED mapping (where it was enrolled,
-  // plus `fill=` origins a human added). It is read here, attributes only, and
-  // never from `args`: a caller-chosen fill origin would let a steered model
-  // aim a live code at any page. A vault fault reading it is a fault, not "no
-  // mapping".
   let mapped: string[] = [];
-  if (d.keychainTotpEntry && isValidDomain(domain)) {
-    try {
+
+  // Which `apinj-totp:` entry, and its STORED mapping (issue #10: the enrol
+  // confirm box often sits on another origin than the login; the entry may carry
+  // where it was enrolled plus `fill=` origins a human added). Both are read
+  // after the credential resolved (issue #28 needs its username), before any
+  // connection, attributes only, and never from `args`: a caller-chosen fill
+  // origin would let a steered model aim a live code at any page. A vault fault
+  // here is a fault (gated returns its reason), not "no seed" or "no mapping".
+  // A backend that holds the seed with the login (Bitwarden) uses neither.
+  const pickEntry = (cred: Cred): string[] => {
+    if (cred.getTotpSeed || !isValidDomain(domain)) return [];
+    if (d.keychainTotpName) entryName = totpEntryName(d, domain, name, cred) ?? entryName;
+    if (d.keychainTotpEntry) {
       const e = d.keychainTotpEntry(entryName);
       if (e) mapped = [e.origin, ...e.fill].filter(Boolean);
-    } catch (e) { return fail(vaultFailReason(e)); }
-  }
+    }
+    return mapped;
+  };
 
   return gated(d, (args ?? {}) as any, async (send, cred, guard, bound, viaSibling) => {
     // The seed is read here, used here, and dropped here. It is never returned,
@@ -679,7 +689,19 @@ export async function fillTotp(args: unknown, d: Deps = REAL_DEPS): Promise<Fill
     );
     return { filled: true, mappedOrigin: bound };
   // A stored Keychain mapping belongs to the Keychain seed; a Bitwarden seed is typed on its bound origin (and siblings) only.
-  }, undefined, (cred) => (cred.getTotpSeed ? [] : mapped));
+  }, undefined, pickEntry);
+}
+
+/**
+ * The `apinj-totp:` entry for this fill, or null. Issue #27: the exact name,
+ * then `<site>-<name>` aliases. Issue #28: with no `name`, after the domain
+ * entry misses, the resolved login's own seed, held to its account and site.
+ */
+function totpEntryName(d: Deps, domain: string, name: string | undefined, cred: Cred): string | null {
+  const n = d.keychainTotpName!(domain, name);
+  if (n !== null || name !== undefined || !d.keychainTotpNameForLogin) return n;
+  const origin = savedOriginFor(cred);
+  return cred.username && origin ? d.keychainTotpNameForLogin(domain, cred.username, origin) : null;
 }
 
 // ── fill_secret ──────────────────────────────────────────────────────────────

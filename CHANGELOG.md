@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Fixes #28: `fill_totp` and `list_credentials` with no `name` find the seed of
+  the login the domain resolved to.** When `apinj-totp:<domain>` is missing,
+  `apinj-totp:<username>` and the `<site>-<username>` aliases are tried, and one
+  counts only when its stored account is that username and its stored origin is
+  on the same registrable domain as the credential. A same-named seed for another
+  account or another site is skipped. The entry and its fill mapping are now read
+  after the credential resolves, still before any connection or dialog; a vault
+  fault there still ends the fill with its reason. New `keychainTotpNameForLogin`.
+
 ## [0.18.2] - 2026-12-16
 
 ### Fixed
