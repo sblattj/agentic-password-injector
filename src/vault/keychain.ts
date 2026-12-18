@@ -1,8 +1,8 @@
-import { execFileSync } from "node:child_process";
 import type { Cred } from "./chromium.ts";
 import { CdpError } from "../cdp.ts";
 import { normalizeSaveOrigin } from "../validate.ts";
 import { checkSiblingList, listableHost, registrableDomain } from "../siblings.ts";
+import { defaultRun, defaultRunStdin } from "./store.ts";
 
 // Keychain-backed credentials must carry the origin they are bound to, stored in
 // the generic-password *comment* attribute (`-j`). Without it the origin gate has
@@ -89,8 +89,9 @@ export function isItemNotFound(e: unknown): boolean {
 export type SecurityRunner = (args: string[]) => string;
 export interface KeychainIo { run?: SecurityRunner }
 
-const realRun: SecurityRunner = (args) =>
-  execFileSync("security", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+// On macOS this spawns `security`, as always; elsewhere a SecretStore answers
+// the same call in the same shape (src/vault/store.ts).
+const realRun: SecurityRunner = defaultRun;
 
 function securityRun(args: string[], run: SecurityRunner = realRun): string | null {
   try {
@@ -256,8 +257,7 @@ export function securityQuote(v: string): string {
 /** Runs `security -i` with `input` on stdin. Output and stderr are discarded by callers. */
 export type SecurityStdinRunner = (input: string) => string;
 
-const realRunStdin: SecurityStdinRunner = (input) =>
-  execFileSync("security", ["-i"], { input, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] });
+const realRunStdin: SecurityStdinRunner = defaultRunStdin;
 
 export interface KeychainWriteIo { run?: SecurityRunner; runStdin?: SecurityStdinRunner }
 

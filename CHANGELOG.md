@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Linux and WSL 2: a secret store that works without the macOS Keychain.**
+  Off macOS every Keychain read and write (logins, named secrets, TOTP seeds,
+  sibling hosts, code-only entries, Bitwarden master passwords, agent
+  passkeys) goes to a `SecretStore` instead (`src/vault/store.ts`): an
+  encrypted file store (AES-256-GCM per secret, scrypt key from a passphrase
+  you set, attributes as authenticated data, file 0600) by default, or
+  libsecret when an unlocked Secret Service is already running. A wrong
+  passphrase or damaged entry is `vault_locked`, never a miss. New
+  `apinj-secret-store` CLI (`backend`, `init`, `add` with the secret on stdin,
+  `list`, `delete`). `APINJ_SECRET_STORE` forces a backend. On macOS nothing
+  changes: `security` is spawned exactly as before. See
+  `docs/linux-secret-store.md`.
+
 ## [0.18.3] - 2026-12-16
 
 ### Fixed

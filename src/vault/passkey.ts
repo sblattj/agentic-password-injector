@@ -1,6 +1,6 @@
-import { execFileSync } from "node:child_process";
 import { CdpError } from "../cdp.ts";
 import { isItemNotFound, parseAcct, parseComment, securityQuote, type SecurityRunner, type SecurityStdinRunner } from "./keychain.ts";
+import { defaultRun, defaultRunStdin } from "./store.ts";
 
 // ── Agent passkeys in the Keychain ───────────────────────────────────────────
 //
@@ -35,10 +35,9 @@ export interface PasskeyEntry {
 
 export interface PasskeyIo { run?: SecurityRunner; runStdin?: SecurityStdinRunner }
 
-const realRun: SecurityRunner = (args) =>
-  execFileSync("security", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-const realRunStdin: SecurityStdinRunner = (input) =>
-  execFileSync("security", ["-i"], { input, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] });
+// `security` on macOS, a SecretStore elsewhere (src/vault/store.ts).
+const realRun: SecurityRunner = defaultRun;
+const realRunStdin: SecurityStdinRunner = defaultRunStdin;
 
 export function passkeySvc(name: string) { return `apinj-passkey:${name}`; }
 

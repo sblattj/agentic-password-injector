@@ -19,6 +19,7 @@ const STUB_SECRET = "stub-not-a-real-secret";
 let dir = "";
 let log = "";
 let savedPath: string | undefined;
+let savedStore: string | undefined;
 
 beforeAll(() => {
   dir = mkdtempSync(join(tmpdir(), "apinj-stub-security-"));
@@ -41,10 +42,15 @@ exit 0
   chmodSync(join(dir, "security"), 0o755);
   savedPath = process.env.PATH;
   process.env.PATH = `${dir}:${savedPath ?? ""}`;
+  // These tests are about the KEYCHAIN runner's argv. Off macOS the default
+  // runner answers from the Linux secret store instead, so pin the backend.
+  savedStore = process.env.APINJ_SECRET_STORE;
+  process.env.APINJ_SECRET_STORE = "keychain";
 });
 
 afterAll(() => {
   process.env.PATH = savedPath;
+  if (savedStore === undefined) delete process.env.APINJ_SECRET_STORE; else process.env.APINJ_SECRET_STORE = savedStore;
   if (dir) rmSync(dir, { recursive: true, force: true });
 });
 

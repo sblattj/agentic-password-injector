@@ -29,6 +29,7 @@
   "files": [
     "src",
     "docs/keychain-setup.md",
+    "docs/linux-secret-store.md",
     "CHANGELOG.md"
   ],
   "comment": "bun-only by construction: bun:sqlite, bun:test, and direct .ts imports have no node equivalent, so there is no node engine range that would be true.",
@@ -48,7 +49,8 @@
     "verify:live-email-or-phone-username": "bun run test/live-email-or-phone-username.ts",
     "accounts": "bun run ./src/accounts/cli.ts",
     "sibling-hosts": "bun run ./src/sibling-hosts-cli.ts",
-    "code-only": "bun run ./src/code-only-cli.ts"
+    "code-only": "bun run ./src/code-only-cli.ts",
+    "secret-store": "bun run ./src/secret-store-cli.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.0.0",
@@ -61,6 +63,7 @@
   "bin": {
     "apinj-accounts": "./src/accounts/cli.ts",
     "apinj-sibling-hosts": "./src/sibling-hosts-cli.ts",
-    "apinj-code-only": "./src/code-only-cli.ts"
+    "apinj-code-only": "./src/code-only-cli.ts",
+    "apinj-secret-store": "./src/secret-store-cli.ts"
   }
 }

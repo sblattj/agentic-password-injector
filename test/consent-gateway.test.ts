@@ -82,6 +82,9 @@ function startServer(osa: { sleep: number; out: string }, extraEnv: Record<strin
     PATH: `${dir}:${process.env.PATH}`,
     HOME: dir, // no browser stores to find, no real profile read
     APINJ_CONFIRM: "1",
+    // The stand-in `security` on PATH is the store; off macOS pin the Keychain
+    // runner so it is used instead of the Linux secret store.
+    APINJ_SECRET_STORE: "keychain",
     CDP_BASE: `http://127.0.0.1:${cdp.port}`,
     FAKE_OSA_LOG: log,
     FAKE_OSA_SLEEP: String(osa.sleep),
