@@ -7,9 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-18
+
 ### Added
 
-- **Linux and WSL 2: a secret store that works without the macOS Keychain.**
+- **Fixes #29: Linux and WSL 2: a secret store that works without the macOS Keychain.**
   Off macOS every Keychain read and write (logins, named secrets, TOTP seeds,
   sibling hosts, code-only entries, Bitwarden master passwords, agent
   passkeys) goes to a `SecretStore` instead (`src/vault/store.ts`): an
