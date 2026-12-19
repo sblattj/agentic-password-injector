@@ -1,0 +1,89 @@
+<!doctype html>
+<!--
+  A passkey-first sign-in, shaped like Microsoft's consumer flow,
+  served by test/live-passkey-first.ts on several *.localhost origins. Which step
+  shows is chosen by the path:
+
+    username  (id.example.localhost)     username box + Next, POSTs to the IdP
+    passkey   (idp.example.localhost)    "Signing in with your passkey", get() on load
+    security  (account.example.localhost) "Add a passkey", hands off to the IdP
+    create    (idp.example.localhost)    create() on load, then back to security
+
+  On the passkey step the page shows NO password box and NO fallback link until
+  its get() fails with NotAllowedError (a declined or empty-authenticator
+  ceremony). Any other outcome keeps the "security window" text up: a headless
+  shell has no platform authenticator and rejects a bare get() at once with
+  NotSupportedError, which stands in here for the real OS passkey sheet that
+  stays open waiting for a person.
+-->
+<html><head><meta charset="utf-8"><title>Sign in</title>
+<style>.hidden{display:none} div[role=button]{padding:6px;border:1px solid #888;margin:4px;cursor:pointer}</style>
+</head><body>
+<div id="state">loading</div>
+<div id="view"></div>
+<script>
+const q = new URLSearchParams(location.search);
+const step = location.pathname.slice(1);
+const IDP = location.origin.replace(/\/\/[^.]+\./, "//idp.");
+const ACCOUNT = location.origin.replace(/\/\/[^.]+\./, "//account.");
+const view = document.getElementById("view"), state = document.getElementById("state");
+const rnd = (n) => crypto.getRandomValues(new Uint8Array(n));
+const hit = (p) => fetch(p, { method: "POST" }).catch(() => {});
+
+function passwordStep() {
+  view.innerHTML = '<h1>Enter password</h1><form id="pf" action="/signed-in" method="post">' +
+    '<input type="password" name="passwd" id="passwd" autocomplete="current-password"><button id="signin" type="submit">Sign in</button></form>';
+  state.textContent = "password";
+}
+function methodList() {
+  view.innerHTML = '<h1>Other ways to sign in</h1>' +
+    '<div role="button" tabindex="0" id="m-passkey">Use your face, fingerprint, PIN or security key</div>' +
+    '<div role="button" tabindex="0" id="m-code">Send a code</div>' +
+    '<div role="button" tabindex="0" id="m-pwd">Use your password</div>';
+  document.getElementById("m-pwd").onclick = passwordStep;
+  document.getElementById("m-passkey").onclick = () => { state.textContent = "bad:passkey-again"; };
+  document.getElementById("m-code").onclick = () => { state.textContent = "bad:code"; };
+  state.textContent = "methods";
+}
+
+if (step === "username") {
+  view.innerHTML = '<h1>Sign in</h1><form id="uf" action="' + IDP + '/passkey" method="post">' +
+    '<input type="email" name="loginfmt" id="i0116" autocomplete="username"><input type="submit" id="idSIButton9" value="Next"></form>';
+  state.textContent = "username";
+} else if (step === "passkey") {
+  view.innerHTML = '<h1>Signing in with your passkey</h1><p id="msg">Your device is opening a security window.</p>' +
+    '<a href="#" id="other" class="hidden" role="button">Other ways to sign in</a>';
+  document.getElementById("other").onclick = (e) => { e.preventDefault(); methodList(); };
+  state.textContent = "passkey:pending";
+  navigator.credentials.get({ publicKey: {
+    challenge: rnd(32), rpId: location.hostname, allowCredentials: [], userVerification: "required", timeout: 300000,
+  } }).then(() => {
+    state.textContent = "passkey:used";
+    hit("/passkey-used");
+  }, (e) => {
+    if (e && e.name === "NotAllowedError") {
+      document.getElementById("msg").textContent = "We couldn't sign you in with a passkey.";
+      document.getElementById("other").classList.remove("hidden");
+      state.textContent = "passkey:declined";
+    } else {
+      state.textContent = "passkey:sheet-open"; // the stand-in for an OS sheet waiting for a person
+    }
+  });
+} else if (step === "security") {
+  view.innerHTML = '<h1>Security</h1><button id="add" type="button">Add a passkey</button>';
+  document.getElementById("add").onclick = () => { location.href = IDP + "/create"; };
+  state.textContent = q.get("done") ? "security:done" : "security";
+} else if (step === "create") {
+  state.textContent = "create:pending";
+  navigator.credentials.create({ publicKey: {
+    challenge: rnd(32), rp: { id: location.hostname, name: "Fixture IdP" },
+    user: { id: rnd(16), name: "agent@example.test", displayName: "agent" },
+    pubKeyCredParams: [{ type: "public-key", alg: -7 }],
+    authenticatorSelection: { residentKey: "required", userVerification: "required" }, timeout: 60000,
+  } }).then(async () => {
+    await hit("/created");
+    location.href = ACCOUNT + "/security?done=1";
+  }, (e) => { state.textContent = "create:failed:" + (e && e.name); });
+}
+</script>
+</body></html>

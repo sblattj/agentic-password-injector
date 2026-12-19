@@ -7,6 +7,16 @@ export function isValidSecretName(raw: string): boolean {
 
 
 const LOCAL_HTTP_HOSTS = new Set(["localhost", "127.0.0.1"]);
+/**
+ * `*.localhost` is loopback by RFC 6761, and Chromium resolves it to loopback
+ * itself, never through DNS, so it carries the same trust as `localhost`. It is
+ * the only way to give a local test page a real WebAuthn rpId on a second origin
+ * (an rpId cannot be an IP, and two ports on `localhost` share one).
+ */
+export function isLocalHttpHost(host: string): boolean {
+  const h = host.toLowerCase();
+  return LOCAL_HTTP_HOSTS.has(h) || (h.endsWith(".localhost") && /^[a-z0-9.-]+$/.test(h) && !h.includes(".."));
+}
 
 /**
  * The origin the new entry is BOUND to, normalised to `scheme://host[:port]`.
@@ -19,7 +29,7 @@ export function normalizeSaveOrigin(raw: unknown): string | null {
   let u: URL;
   try { u = new URL(raw); } catch { return null; }
   if (u.protocol === "https:") { /* ok */ }
-  else if (u.protocol === "http:" && LOCAL_HTTP_HOSTS.has(u.hostname)) { /* ok */ }
+  else if (u.protocol === "http:" && isLocalHttpHost(u.hostname)) { /* ok */ }
   else return null;
   if (!u.hostname) return null;
   const o = u.origin;

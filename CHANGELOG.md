@@ -7,6 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`passkey_decline`: get past a passkey-first sign-in page without a prompt.**
+  It arms an empty CDP virtual authenticator on the tab, so the page's
+  WebAuthn `get()` fails at once with `NotAllowedError` instead of opening
+  the OS passkey sheet, then clicks the Next button (`selector`) or reloads
+  the tab (`reload`), and walks the page's own fallback links ("Other ways to
+  sign in", "Use your password") until the password box shows. It reads no
+  vault entry, shows no dialog and fills nothing; the authenticator and its
+  page probe are removed before it returns. It is the first tool with no
+  origin gate: it can click `selector` and the fixed fallback labels on any
+  visible tab (see README section 10); leave it out of an allowlist that
+  wants every click behind a dialog.
+- **`passkey_register` `rpId`: register through a hand-off to another
+  origin.** A credential for exactly that rpId is saved even when it does not
+  fit `origin`, bound to the origin the ceremony ran on in that tab (else
+  `https://<rpId>`); the consent dialog names both hosts.
+- **`passkey_login` `startOrigin` and `reload`.** `startOrigin` passes the
+  gate on the start origin, then `selector` hands off; `reload` re-runs a
+  ceremony the page started on load. The consent dialog names both hosts.
+- `npm run verify:live-passkey-first`: a headless test browser (own temp
+  profile and port) against local fixture pages on three `*.localhost`
+  origins: username, passkey-first page, other ways, password; and register
+  plus sign-in through a hand-off.
+
+### Changed
+
+- **`passkey_register` without `rpId` names a credential for an rpId that
+  does not fit `origin` at once** (`rp_id_mismatch` with that `rpId`)
+  instead of waiting out the timeout. It was never saved, and still is not.
+- **`http://*.localhost` origins are accepted wherever an `http://localhost`
+  origin was** (`save_credential`, `save_totp`, passkey tools). `*.localhost`
+  is loopback by RFC 6761 and Chromium resolves it so; it is the only way to
+  give a local test page a real rpId on a second origin. `localhost.example.com`,
+  `a..localhost` and other plain http hosts are still refused.
+
 ## [0.19.0] - 2026-12-18
 
 ### Added

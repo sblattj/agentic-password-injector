@@ -143,14 +143,17 @@ export function buildSecretDialogScript(boundOrigin: string, secretName?: string
  */
 export type PromptKind = "passkey_register" | "passkey_login" | "sms_code" | "email_code" | "totp_save";
 
-export function buildKindDialogScript(kind: PromptKind, boundOrigin: string, entryName?: string): string {
+export function buildKindDialogScript(kind: PromptKind, boundOrigin: string, entryName?: string, startOrigin?: string): string {
   const esc = (s: string) => s.replace(/[\\"]/g, "\\$&");
   const host = esc(boundHost(boundOrigin));
   const name = safeSecretName(entryName);
+  // A passkey ceremony that the site hands off from one origin to another (a
+  // Microsoft account page to login.microsoft.com) names both hosts.
+  const from = startOrigin && boundHost(startOrigin) !== boundHost(boundOrigin) ? `, starting on ${esc(boundHost(startOrigin))},` : "";
   const entry = name ? ` (entry '${esc(name)}')` : "";
   const text =
-    kind === "passkey_register" ? `Create an agent passkey for ${host}${entry}?` :
-    kind === "passkey_login" ? `Sign in to ${host} with the agent passkey${entry}?` :
+    kind === "passkey_register" ? `Create an agent passkey for ${host}${from}${entry}?` :
+    kind === "passkey_login" ? `Sign in to ${host}${from} with the agent passkey${entry}?` :
     kind === "sms_code" ? `Type the newest text-message code into ${host}?` :
     kind === "totp_save" ? `Save the authenticator key shown on ${host} as an agent TOTP seed${entry}?` :
     `Type the newest email code into ${host}?`;
@@ -162,8 +165,9 @@ export async function confirmKind(
   boundOrigin: string,
   entryName?: string,
   run: DialogRunner = realRunner,
+  startOrigin?: string,
 ): Promise<ConsentOutcome> {
-  return ask(buildKindDialogScript(kind, boundOrigin, entryName), run);
+  return ask(buildKindDialogScript(kind, boundOrigin, entryName, startOrigin), run);
 }
 
 /**

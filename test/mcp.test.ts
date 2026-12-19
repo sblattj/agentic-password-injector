@@ -12,7 +12,7 @@ import { expect, test } from "bun:test";
 import { MANIFEST, TOOLS, fillCredential, fillSecret, fillTotp, listCredentials, login } from "../src/tools.ts";
 
 const EXPECTED = ["list_credentials", "fill_credential", "login", "fill_totp", "fill_secret", "save_credential", "save_totp",
-  "passkey_register", "passkey_login", "fill_sms_code", "fill_email_code"];
+  "passkey_register", "passkey_login", "passkey_decline", "fill_sms_code", "fill_email_code"];
 
 /**
  * What each tool's HANDLER actually reads out of `args`, transcribed from the
@@ -38,10 +38,12 @@ const CONTRACT: Record<string, { required: string[]; optional: string[] }> = {
   // saveTotp reads: tabId, name, origin, account, selector, confirm. No seed:
   // the seed comes from the page, never from args.
   save_totp: { required: ["tabId", "name", "origin"], optional: ["account", "selector", "confirm"] },
-  // passkeyRegister reads: tabId, name, origin, selector, timeoutMs, replace
-  passkey_register: { required: ["tabId", "name", "origin"], optional: ["selector", "timeoutMs", "replace"] },
-  // passkeyLogin reads: tabId, name, selector, timeoutMs (the binding is the stored origin)
-  passkey_login: { required: ["tabId", "name"], optional: ["selector", "timeoutMs"] },
+  // passkeyRegister reads: tabId, name, origin, selector, timeoutMs, replace, rpId
+  passkey_register: { required: ["tabId", "name", "origin"], optional: ["selector", "timeoutMs", "replace", "rpId"] },
+  // passkeyLogin reads: tabId, name, selector, timeoutMs, startOrigin, reload (the binding is the stored origin)
+  passkey_login: { required: ["tabId", "name"], optional: ["selector", "timeoutMs", "startOrigin", "reload"] },
+  // passkeyDecline reads: tabId, selector, reload, toPassword, timeoutMs. No credential, no domain.
+  passkey_decline: { required: ["tabId"], optional: ["selector", "reload", "toPassword", "timeoutMs"] },
   // fillCode reads: selector, since, timeoutMs, events + gated(tabId, domain, name)
   fill_sms_code: { required: ["tabId", "domain"], optional: ["name", "selector", "since", "timeoutMs", "events"] },
   fill_email_code: { required: ["tabId", "domain"], optional: ["name", "selector", "since", "timeoutMs", "events"] },
