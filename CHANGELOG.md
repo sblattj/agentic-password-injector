@@ -27,7 +27,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   went away or was replaced.
 - `bun run verify:live-frame-login`: a headless test browser (own temp profile
   and port) against local fixture pages, with and without a process per site.
-
 - **A result can say a field may be out**: `mayHaveTyped` names it when the page
   went away around the insert itself. Look at the page before a retry.
 
@@ -50,6 +49,8 @@ Update to this version. More is refused than before, in the top document too:
   (`not_a_text_field`).
 - A tab whose address and own origin, as the browser records it, are not the
   same is refused by every tool (`origin_mismatch`).
+- The local fill log keeps only the standard `autocomplete` words; any other
+  text in that attribute is logged as `other`.
 
 ## [0.20.0] - 2026-12-18
 

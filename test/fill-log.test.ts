@@ -133,3 +133,11 @@ test("buildFillRow names the client, session and lane when known", () => {
   setFillClient(undefined);
   expect(buildFillRow({ host: "h", kind: "code", landed: true, saveOffersQuieted: 0 }, {}).client).toBeUndefined();
 });
+
+test("buildFillRow logs only standard autocomplete words", () => {
+  const ac = (before: string, after = "off") =>
+    buildFillRow({ host: "h", kind: "password", landed: true, autocomplete: { before, after }, saveOffersQuieted: 0 }, {});
+  expect(ac("section-a Shipping username webauthn").autocomplete).toEqual({ before: "other shipping username webauthn", after: "off" });
+  expect(ac("").autocomplete).toEqual({ before: "", after: "off" });
+  for (const r of [ac(SECRET), ac(`username ${SECRET}`), ac("off", SECRET), ac(`section-${SECRET}`)]) expect(JSON.stringify(r)).not.toContain(SECRET);
+});

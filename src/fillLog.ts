@@ -23,7 +23,7 @@ export interface FillRow {
   kind: FillKind;
   /** Did the value land in the box (false = the insert was dispatched but the box stayed empty). */
   landed: boolean;
-  /** The autocomplete value the field carried before the fill, and what it carries now. */
+  /** The known autocomplete words the field carried before the fill, and carries now ("other" for any other text). */
   autocomplete?: { before: string; after: string };
   /** How many password-manager extension worlds were quieted (src/saveOffer.ts). */
   saveOffersQuieted: number;
@@ -50,6 +50,23 @@ export function fillLogPath(env: Record<string, string | undefined> = process.en
   return join(state, "agentic-password-injector", "fills.jsonl");
 }
 
+// The words the HTML standard gives `autocomplete`. The attribute is page text and
+// may hold anything, so only these go in a row; every other word is logged as "other".
+const AUTOCOMPLETE_WORDS = new Set((
+  "off on shipping billing home work mobile fax pager webauthn " +
+  "name honorific-prefix given-name additional-name family-name honorific-suffix nickname username new-password current-password one-time-code " +
+  "organization-title organization street-address address-line1 address-line2 address-line3 address-level4 address-level3 address-level2 address-level1 " +
+  "country country-name postal-code cc-name cc-given-name cc-additional-name cc-family-name cc-number cc-exp cc-exp-month cc-exp-year cc-csc cc-type " +
+  "transaction-currency transaction-amount language bday bday-day bday-month bday-year sex url photo " +
+  "tel tel-country-code tel-national tel-area-code tel-local tel-local-prefix tel-local-suffix tel-extension email impp"
+).split(" "));
+
+/** The known words of an autocomplete value, lower case; anything else becomes "other". */
+export function autocompleteForLog(v: string): string {
+  const words = v.trim().toLowerCase().split(/\s+/).filter(Boolean).map((w) => (AUTOCOMPLETE_WORDS.has(w) ? w : "other"));
+  return words.length > 5 ? "other" : words.join(" ");
+}
+
 export function buildFillRow(
   p: { host: string; kind: FillKind; landed: boolean; autocomplete?: { before: string; after: string }; saveOffersQuieted: number },
   env: Record<string, string | undefined> = process.env,
@@ -64,7 +81,9 @@ export function buildFillRow(
     pid: process.pid,
     ppid: process.ppid,
   };
-  if (p.autocomplete) row.autocomplete = p.autocomplete;
+  if (p.autocomplete) {
+    row.autocomplete = { before: autocompleteForLog(p.autocomplete.before), after: autocompleteForLog(p.autocomplete.after) };
+  }
   if (clientInfo && (clientInfo.name || clientInfo.version)) row.client = clientInfo;
   if (env.CLAUDE_CODE_SESSION_ID) row.session = env.CLAUDE_CODE_SESSION_ID;
   if (env.FLEET_NAME) row.lane = env.FLEET_NAME;

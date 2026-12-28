@@ -130,7 +130,7 @@ A password manager extension watches password boxes and, when the page moves on,
 Two smaller pieces ride along. Before focus, a username, password or secret box is marked `autocomplete="off"`, a hint to other password managers that this box is not one to remember. A box the page already marked `off`, `new-password` or `one-time-code` is left alone, and code fields are never touched. It is never set to `new-password`, because a focused `new-password` box can open the browser's own "suggest a strong password" bubble. And every fill writes one local log row, so a later save prompt (or any surprise after a fill) can be matched to the fill before it:
 
 - **Where:** `~/Library/Logs/agentic-password-injector/fills.jsonl` on macOS, `${XDG_STATE_HOME:-~/.local/state}/agentic-password-injector/fills.jsonl` elsewhere, or `APINJ_FILL_LOG=<path>` (`off` turns it off). Directory 0700, file 0600, JSON lines, append only.
-- **A row:** `at` (ISO time), `host` (the page host), `kind` (`username`, `password`, `new-password` when the page marked the box so, `code` or `secret`), `landed`, `autocomplete` `{before, after}`, `saveOffersQuieted` (extension worlds quieted), `client` `{name, version}` from the MCP `initialize`, `session` (`CLAUDE_CODE_SESSION_ID`) and `lane` (`FLEET_NAME`) when the server's environment has them, `pid` and `ppid`. Never a value, selector or URL path. A fill that typed nothing (the guard refused) writes no row.
+- **A row:** `at` (ISO time), `host` (the page host), `kind` (`username`, `password`, `new-password` when the page marked the box so, `code` or `secret`), `landed`, `autocomplete` `{before, after}` (the standard words only; any other text is logged as `other`), `saveOffersQuieted` (extension worlds quieted), `client` `{name, version}` from the MCP `initialize`, `session` (`CLAUDE_CODE_SESSION_ID`) and `lane` (`FLEET_NAME`) when the server's environment has them, `pid` and `ppid`. Never a value, selector or URL path. A fill that typed nothing (the guard refused) writes no row.
 
 ---
 
@@ -502,8 +502,8 @@ bun run verify:live-submit-toggle
 APINJ_LIVE_BROWSER=<chromium binary> bun run verify:live-hidden-tab-login
 
 # Sign-in forms inside frames: same-origin ones are filled; other-origin, sandboxed,
-# about:blank, srcdoc, data: and nested-under-foreign ones are not; a frame swapped or
-# robbed of focus mid-fill gets nothing more. Runs twice, once with a process per site.
+# about:blank, srcdoc, data: and nested-under-foreign ones are not; a frame that
+# changes or is not in focus mid-fill gets nothing more. Runs twice, once with a process per site.
 # Same kind of throwaway browser.
 bun run verify:live-frame-login
 
