@@ -482,7 +482,7 @@ bun run mcp           # run the server on stdio
 # Drives the real serialized page-world expressions against a REAL browser:
 # piercing two shadow roots deep, the deep focus check, field clearing, and the
 # composed-event burst. No secret involved; it opens its own tab and closes it.
-CDP_BASE=http://127.0.0.1:9222 bun run verify:live
+CDP_BASE=http://127.0.0.1:9333 bun run verify:live   # a throwaway test browser; no default, 9222 is refused
 
 # The real login {submit:true} path against a shadow-root password box (issue #13).
 # Launches its own headless browser on its own port and profile (a Playwright

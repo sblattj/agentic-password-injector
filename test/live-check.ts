@@ -10,15 +10,18 @@
 // Requires a Chromium-family browser with a CDP port open. No secret is involved:
 // the value typed is a sentinel. It creates its own tab and closes it.
 //
-//   CDP_BASE=http://127.0.0.1:9222 bun run test/live-check.ts
+//   CDP_BASE=http://127.0.0.1:9333 bun run test/live-check.ts
+// A throwaway test browser only: no default, and port 9222 is refused.
 //
 // Live-browser verification of the page-world expressions. No secret involved:
 // the "value" typed is a sentinel string. Creates its own tab and closes it.
 import { PIERCE_FN, typeIntoField, inspectField } from "../src/inject.ts";
 import { probeExpr, chooseSecretField, SECRET_ATTR, type FieldInfo } from "../src/tools.ts";
 import { createDispatcher } from "../src/cdp.ts";
+import { testBrowserBase } from "./test-browser-base.ts";
 
-const BASE = process.env.CDP_BASE ?? "http://127.0.0.1:9222";
+let BASE = "";
+try { BASE = testBrowserBase(); } catch (e) { console.error((e as Error).message); process.exit(2); }
 const PAGE = `file://${import.meta.dir}/fixtures/shadow.html`;
 const SENTINEL = "SENTINEL-1234567890";
 
@@ -56,8 +59,8 @@ try {
 
   // ── inspectField ──────────────────────────────────────────────────────────
   const send2 = send as any;
-  check("inspectField: shadow password box", JSON.stringify(await inspectField(send2, "#pw")) === '{"type":"password","visible":true}');
-  check("inspectField: shadow text box", JSON.stringify(await inspectField(send2, "#ssn")) === '{"type":"text","visible":true}');
+  check("inspectField: shadow password box", JSON.stringify(await inspectField(send2, "#pw")) === '{"type":"password","visible":true,"textBox":true}');
+  check("inspectField: shadow text box", JSON.stringify(await inspectField(send2, "#ssn")) === '{"type":"text","visible":true,"textBox":true}');
   check("inspectField: miss is null", (await inspectField(send2, "#nope")) === null);
 
   // ── deep probe ────────────────────────────────────────────────────────────

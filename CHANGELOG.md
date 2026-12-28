@@ -39,6 +39,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   text also lands in a background tab, so the bring-to-front retry is rarely
   needed.
 
+- `bun run verify:live` needs `CDP_BASE` set to a throwaway test browser: it has
+  no default any more, and refuses port 9222.
+
 ### Security
 
 Update to this version. More is refused than before, in the top document too:
