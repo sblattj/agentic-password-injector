@@ -50,6 +50,8 @@ Update to this version. More is refused than before, in the top document too:
   it the result is `focus_lost`.
 - A selector that names something other than a text box is refused
   (`not_a_text_field`).
+- The real mouse click of `login {submit: true}` is not sent when what is drawn
+  at the button is another document (an `<iframe>`, `<object>` or `<embed>`).
 - A tab whose address and own origin, as the browser records it, are not the
   same is refused by every tool (`origin_mismatch`).
 - The local fill log keeps only the standard `autocomplete` words; any other

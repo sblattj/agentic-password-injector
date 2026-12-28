@@ -158,10 +158,13 @@ export function submitClickExpr(token: string, href: string): string {
     `${BLUR_ACTIVE}const l=${LABEL_OF_B};b.click();return l})()`;
 }
 
+/** Elements that show another document: a mouse click on one lands in that document. */
+const SHOWS_DOCUMENT = /^(IFRAME|FRAME|OBJECT|EMBED|FENCEDFRAME)$/;
+
 /**
  * Scrolls the picked button into view and returns its centre in viewport CSS
  * pixels, or null when it is gone, has no size, or the element at that point is
- * not the button or one of its children. The hit test descends through open
+ * not the button or one of its children, or shows another document. The hit test descends through open
  * shadow roots (`document.elementFromPoint` reports only the outermost host).
  */
 export function submitPointExpr(token: string): string {
@@ -171,6 +174,9 @@ export function submitPointExpr(token: string): string {
     `let t=document.elementFromPoint(x,y);const hit=(e)=>!!e&&(e===b||b.contains(e));let ok=hit(t);` +
     `while(!ok&&t&&t.shadowRoot){const u=t.shadowRoot.elementFromPoint(x,y);if(!u||u===t)break;t=u;ok=hit(t)}` +
     `if(!ok)return null;` +
+    // Down to what is really there: a click on an element that shows another document goes to that document.
+    `while(t.shadowRoot){const u=t.shadowRoot.elementFromPoint(x,y);if(!u||u===t)break;t=u}` +
+    `if(${SHOWS_DOCUMENT}.test(String(t.tagName).toUpperCase()))return null;` +
     `return {x,y}})()`;
 }
 
@@ -180,7 +186,7 @@ export function submitPointExpr(token: string): string {
  * transform included) and then what is drawn there. Null unless that is the
  * button or something in it: covered, scrolled out of reach, or not provable.
  */
-interface DrawnNode { backendNodeId: number; children?: DrawnNode[]; shadowRoots?: DrawnNode[]; pseudoElements?: DrawnNode[] }
+interface DrawnNode { backendNodeId: number; nodeName?: string; children?: DrawnNode[]; shadowRoots?: DrawnNode[]; pseudoElements?: DrawnNode[] }
 
 async function framePoint(send: Send, token: string): Promise<{ x: number; y: number } | null> {
   try {
@@ -198,7 +204,7 @@ async function framePoint(send: Send, token: string): Promise<{ x: number; y: nu
     const hit = await send<{ backendNodeId?: number }>("DOM.getNodeForLocation", { x: Math.round(x + v.pageX), y: Math.round(y + v.pageY) });
     const own = await send<{ node?: DrawnNode }>("DOM.describeNode", { objectId, depth: -1, pierce: true });
     const holds = (n: DrawnNode | undefined): boolean =>
-      !!n && (n.backendNodeId === hit?.backendNodeId || [...(n.children ?? []), ...(n.shadowRoots ?? []), ...(n.pseudoElements ?? [])].some(holds));
+      !!n && (n.backendNodeId === hit?.backendNodeId ? !SHOWS_DOCUMENT.test(String(n.nodeName).toUpperCase()) : [...(n.children ?? []), ...(n.shadowRoots ?? []), ...(n.pseudoElements ?? [])].some(holds));
     return hit?.backendNodeId !== undefined && holds(own?.node) ? { x, y } : null;
   } catch { return null; }
 }

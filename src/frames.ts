@@ -12,8 +12,9 @@
 // while its `location.origin` still reads as the real site. A frame is allowed
 // only when it, and EVERY frame above it, has the origin the fill is bound to
 // and a http(s) address of its own on that origin. So a foreign or opaque frame, anything
-// under one, and about:blank, srcdoc, data: and blob: documents, and ones the page
-// wrote itself, are refused. A
+// under one, and about:blank, srcdoc, data: and blob: documents, are refused. (A
+// document written by another frame of the bound origin can carry that origin's
+// address, and is then filled like any other page of it.) A
 // frame in another process is not in the tree at all, which refuses it too. An
 // element with a `sandbox` attribute is refused even with allow-same-origin. A
 // document sandboxed only by its own response header, with allow-same-origin,

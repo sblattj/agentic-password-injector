@@ -278,6 +278,23 @@ async function run() {
     await tab.close();
   }
 
+  for (const [name, inner] of [["another port", `${OTHER}/form`], ["another site", `${ORIGIN.replace("//localhost", "//b.localhost")}/form`]]) {
+    const form = `need=never&inner=${encodeURIComponent(inner)}`;
+    for (const [where, url] of [["top document", `${ORIGIN}/form?${form}`], ["frame", page("same", { form })]]) {
+      const tab = await openTab(url);
+      const r: any = await login({ ...args(tab), submit: true }, base);
+      check(`login submit, ${where}, button drawn by ${name}: no trusted click`, r.filled === true && r.submitted === false && (await boxes()).some((b) => b.url === inner && b.trusted.length === 0), JSON.stringify(r));
+      await tab.close();
+    }
+  }
+  {
+    const tab = await openTab(`${ORIGIN}/form?kind=editable`);
+    const r: any = await fillTotp({ ...args(tab), selector: "#c" }, base);
+    const t: any = await tab.send("Runtime.evaluate", { expression: "document.getElementById('c').textContent.length", returnByValue: true });
+    check("fill_totp, an editable element in the top document: refused, nothing shown", r.filled === false && r.reason === "not_a_text_field" && t.result.value === 0, JSON.stringify([r, t.result.value]));
+    await tab.close();
+  }
+
   // ── The value went out, then the frame went away ───────────────────────────
   for (const [name, form, submit, want] of [
     ["frame removes itself as the password lands", "on=gone&field=p", false, { filled: false, reason: "frame_changed", typed: ["username"], mayHaveTyped: "password" }],

@@ -46,14 +46,22 @@ if (location.pathname === '/form') {
   }
   window.trusted = [];
   for (const t of ['input', 'change', 'click']) document.addEventListener(t, (e) => { if (e.isTrusted) trusted.push(t); });
-  const need = q.get('need'); // "trusted": only a trusted click signs in
+  const need = q.get('need'); // "trusted": only a trusted click signs in; "never": nothing does
   document.querySelector('button').addEventListener('click', (e) => { if (need === 'trusted' && !e.isTrusted) e.preventDefault(); });
   document.querySelector('form').addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (need === 'never') return; // stays put, so what was clicked can still be read
     const v = (id) => (document.getElementById(id) || {}).value || '';
     await fetch('/login', { method: 'POST', body: JSON.stringify({ u: v('u'), p: v('p') }) });
     location.href = '/done';
   });
+  if (q.get('inner')) { // a sign-in button drawn by another document
+    const b = document.querySelector('button');
+    b.setAttribute('aria-label', 'Sign in'); b.textContent = '';
+    b.style.cssText = 'display:block;width:160px;height:60px;padding:0';
+    const f = document.createElement('iframe'); f.src = q.get('inner'); f.style.cssText = 'width:150px;height:50px;border:0;margin:0;padding:0';
+    b.append(f);
+  }
   if (q.get('focus')) document.querySelector('input').focus();
   // What the framed page does to itself or its parent while it is being filled.
   const on = q.get('on');

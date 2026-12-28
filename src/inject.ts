@@ -171,8 +171,8 @@ export const CHECKED_INSERT =
  * verification below must stay the LAST thing before the keystroke.
  */
 const FOCUS_AND_CLEAR =
-  // An element that shows another document is no text box: its focus belongs to that document.
-  "function(){if(/^(IFRAME|FRAME|OBJECT|EMBED)$/.test(String(this.tagName||'').toUpperCase()))return 'not_text';this.scrollIntoView({block:'center'});this.focus&&this.focus();" +
+  // Only a real text control: an iframe's focus belongs to another document, and an editable element shows its text on the page.
+  "function(){if(!/^(INPUT|TEXTAREA)$/.test(String(this.tagName||'').toUpperCase()))return 'not_text';this.scrollIntoView({block:'center'});this.focus&&this.focus();" +
   "try{const p=(typeof HTMLTextAreaElement!=='undefined'&&this instanceof HTMLTextAreaElement)" +
   "?HTMLTextAreaElement:HTMLInputElement;" +
   "const s=Object.getOwnPropertyDescriptor(p.prototype,'value').set;s.call(this,'');" +
