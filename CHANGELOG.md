@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-28
+
 ### Added
 
 - **A sign-in form inside a frame of the page's own origin is filled.** Some
