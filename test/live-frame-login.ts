@@ -288,6 +288,16 @@ async function run() {
     }
   }
   {
+    const inner = `${OTHER}/form`;
+    const tab = await openTab(`${ORIGIN}/form?need=trusted&aside=${encodeURIComponent(inner)}`);
+    posts.length = 0;
+    const seen = async () => (await boxes()).find((b) => b.url === inner)?.trusted.length;
+    const before = await seen();
+    const r: any = await login({ ...args(tab), submit: true }, base);
+    check("login submit, top document, another document beside the form: the trusted click lands on the button", before === 0 && r.submitted === true && r.submitVia === "trustedClick" && posts.length === 1, JSON.stringify([r, before]));
+    await tab.close();
+  }
+  {
     const tab = await openTab(`${ORIGIN}/form?kind=editable`);
     const r: any = await fillTotp({ ...args(tab), selector: "#c" }, base);
     const t: any = await tab.send("Runtime.evaluate", { expression: "document.getElementById('c').textContent.length", returnByValue: true });

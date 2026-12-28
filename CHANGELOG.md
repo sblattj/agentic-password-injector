@@ -35,10 +35,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Typing is tied to the box.** The value is typed by a step that runs on the
   checked box itself and checks it once more, in the top document as well as in
   frames. Pages get the same `input` events and a cancelable `beforeinput`; a
-  page that listens only for the old `textInput` event no longer sees one. The
-  text also lands in a background tab, so the bring-to-front retry is rarely
-  needed.
-
+  page that listens only for the old `textInput` event no longer sees one. A
+  page that cancels `beforeinput` without putting the text in itself, or that
+  replaces the browser's insert function, now gives `input_dropped`. The text
+  also lands in a background tab, so the bring-to-front retry is rarely needed.
 - `bun run verify:live` needs `CDP_BASE` set to a throwaway test browser: it has
   no default any more, and refuses port 9222.
 
@@ -50,8 +50,10 @@ Update to this version. More is refused than before, in the top document too:
   it the result is `focus_lost`.
 - A selector that names something other than a text box is refused
   (`not_a_text_field`).
-- The real mouse click of `login {submit: true}` is not sent when what is drawn
-  at the button is another document (an `<iframe>`, `<object>` or `<embed>`).
+- The real mouse click of `login {submit: true}` is sent only when the browser's
+  own check finds the button at that point, and not when another document (an
+  `<iframe>`, `<object>` or `<embed>`) is drawn there. The check runs right
+  before the click; a page that rearranges itself in between is not ruled out.
 - A tab whose address and own origin, as the browser records it, are not the
   same is refused by every tool (`origin_mismatch`).
 - The local fill log keeps only the standard `autocomplete` words; any other

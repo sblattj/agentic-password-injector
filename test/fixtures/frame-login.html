@@ -62,6 +62,13 @@ if (location.pathname === '/form') {
     const f = document.createElement('iframe'); f.src = q.get('inner'); f.style.cssText = 'width:150px;height:50px;border:0;margin:0;padding:0';
     b.append(f);
   }
+  if (q.get('aside')) { // another document next to the form, and a page with its own idea of where things are
+    const f = document.createElement('iframe'); f.src = q.get('aside'); f.style.cssText = 'position:absolute;left:400px;top:100px;width:200px;height:60px;border:0;margin:0;padding:0';
+    document.body.append(f);
+    const b = document.querySelector('button');
+    b.getBoundingClientRect = () => ({ left: 400, top: 100, width: 200, height: 60 });
+    document.elementFromPoint = () => b;
+  }
   if (q.get('focus')) document.querySelector('input').focus();
   // What the framed page does to itself or its parent while it is being filled.
   const on = q.get('on');

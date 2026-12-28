@@ -164,8 +164,9 @@ const SHOWS_DOCUMENT = /^(IFRAME|FRAME|OBJECT|EMBED|FENCEDFRAME)$/;
 /**
  * Scrolls the picked button into view and returns its centre in viewport CSS
  * pixels, or null when it is gone, has no size, or the element at that point is
- * not the button or one of its children, or shows another document. The hit test descends through open
- * shadow roots (`document.elementFromPoint` reports only the outermost host).
+ * not the button or one of its children, or shows another document. The hit test
+ * descends through open shadow roots (`document.elementFromPoint` reports only
+ * the outermost host). Run it with `topPoint`, never in the page's own world.
  */
 export function submitPointExpr(token: string): string {
   return `(()=>{${DEEP_FIND}${buttonOf(token)}if(!b)return null;` +
@@ -178,6 +179,22 @@ export function submitPointExpr(token: string): string {
     `while(t.shadowRoot){const u=t.shadowRoot.elementFromPoint(x,y);if(!u||u===t)break;t=u}` +
     `if(${SHOWS_DOCUMENT}.test(String(t.tagName).toUpperCase()))return null;` +
     `return {x,y}})()`;
+}
+
+/**
+ * `submitPointExpr` for the top document, in a world of its own: there the
+ * browser's own hit test and measurements answer, whatever the page's scripts
+ * did to theirs. Null, so no mouse click, when that world cannot be made.
+ */
+async function topPoint(send: Send, token: string): Promise<{ x: number; y: number } | null> {
+  try {
+    const frameId = (await send<{ frameTree?: { frame?: { id?: string } } }>("Page.getFrameTree"))?.frameTree?.frame?.id;
+    if (!frameId) return null;
+    const contextId = (await send<{ executionContextId?: number }>("Page.createIsolatedWorld", { frameId, worldName: "apinj" }))?.executionContextId;
+    if (typeof contextId !== "number") return null;
+    const r = await send<{ result?: { value?: { x: number; y: number } | null } }>("Runtime.evaluate", { expression: submitPointExpr(token), returnByValue: true, contextId });
+    return r?.result?.value ?? null;
+  } catch { return null; }
 }
 
 /**
@@ -390,7 +407,7 @@ export async function submitLogin(
     // 2. A trusted mouse click at the button's centre (issue #11).
     const pt = send.frameOrigin !== undefined
       ? await framePoint(send, stamp)
-      : await evalValue<{ x: number; y: number } | null>(send, submitPointExpr(stamp));
+      : await topPoint(send, stamp);
     if (pt && Number.isFinite(pt.x) && Number.isFinite(pt.y)) {
       const at = { x: pt.x, y: pt.y, button: "left" as const, clickCount: 1 };
       // A background tab (or a hidden window) drops CDP mouse input unless the

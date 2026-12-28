@@ -79,7 +79,7 @@ type Step = "click" | "trusted" | "requestSubmit";
  */
 function page(o: {
   buttons?: SubmitCandidate[]; on?: Partial<Record<Step, { moves?: number; request?: any; busy?: boolean; throws?: string }>>;
-  point?: { x: number; y: number } | null; requestSubmitOk?: boolean; events?: boolean; networkFails?: boolean;
+  point?: { x: number; y: number } | null; noWorld?: boolean; requestSubmitOk?: boolean; events?: boolean; networkFails?: boolean;
   /** How many re-mask calls find the box readable. */
   readable?: number;
 } = {}) {
@@ -99,6 +99,8 @@ function page(o: {
     calls.push([method, params]);
     if (method === "Network.enable" && o.networkFails) throw new CdpError("cdp_error", "no Network");
     if (method === "Input.dispatchMouseEvent") { if (params.type === "mouseReleased") took("trusted"); return {}; }
+    if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "TOP" } } };
+    if (method === "Page.createIsolatedWorld") return o.noWorld ? {} : { executionContextId: 7 };
     if (method !== "Runtime.evaluate") return {};
     const e: string = params.expression;
     expressions.push(e);
@@ -158,6 +160,17 @@ test("a covered button gets no trusted click; requestSubmit still runs", async (
   const p = page({ point: null, on: { requestSubmit: { moves: 0 } } });
   expect(await p.run()).toEqual({ submitted: true, submitVia: "requestSubmit" });
   expect(p.log).toEqual(["click", "requestSubmit"]);
+});
+
+test("the click point is read in a world of its own; without one there is no trusted click", async () => {
+  const p = page({ on: { trusted: { moves: 0 } } });
+  await p.run();
+  expect(p.calls.find(([m]) => m === "Page.createIsolatedWorld")?.[1].frameId).toBe("TOP");
+  const points = p.calls.filter(([, a]) => a?.expression?.includes("scrollIntoView"));
+  expect(points.map(([, a]) => a.contextId)).toEqual([7]);
+  const q = page({ noWorld: true, on: { requestSubmit: { moves: 0 } } });
+  expect(await q.run()).toEqual({ submitted: true, submitVia: "requestSubmit" });
+  expect(q.log).toEqual(["click", "requestSubmit"]);
 });
 
 test("a page that ignores every step is NOT submitted", async () => {
