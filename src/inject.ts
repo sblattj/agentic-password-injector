@@ -121,6 +121,33 @@ const FOCUS_CHECK =
   "return a===this&&!this.readOnly&&!this.disabled}";
 
 /**
+ * Page-side half of the check, run in our own isolated world of the frame:
+ * "ok", "frame" (not a frame we may type in) or "focus" (focus is elsewhere).
+ * `el` null skips the focus part. Every read of a foreign parent throws, and a
+ * throw is "frame".
+ */
+export const FRAME_STATE_FN =
+  `((el,origin)=>{try{const vis=${VISIBLE_FN};` +
+  `if(self.origin!==origin||location.origin!==origin||window===window.top)return 'frame';` +
+  `let focus=true;if(el){if(!el.isConnected||el.ownerDocument!==document||!vis(el))return 'frame';` +
+  `focus=el.getRootNode().activeElement===el&&!el.readOnly&&!el.disabled}` +
+  `for(let w=window;w!==w.top;w=w.parent){const f=w.frameElement;` +
+  `if(!f||!f.isConnected||f.hasAttribute('sandbox')||!vis(f))return 'frame';` +
+  `if(w.parent.location.origin!==origin||w.parent.origin!==origin)return 'frame';` +
+  // Focus inside a frame counts only while every parent's focus is on that frame.
+  `if(el){for(let n=f;n;n=n.getRootNode().host)if(n.getRootNode().activeElement!==n)focus=false}}` +
+  `return focus?'ok':'focus'}catch(_){return 'frame'}})`;
+
+/**
+ * Checks and types in one synchronous step, on the resolved element. Returns a
+ * status word, never the value: "ok", "empty" (nothing landed), "frame", "focus".
+ */
+export const FRAME_INSERT =
+  `function(value,origin){const s=${FRAME_STATE_FN}(this,origin);if(s!=='ok')return s;` +
+  `this.ownerDocument.execCommand('insertText',false,value);` +
+  `return value.length>0&&!(typeof this.value==='string'&&this.value.length>0)?'empty':'ok'}`;
+
+/**
  * Scroll into view, focus, and EMPTY the field, in one round-trip.
  *
  * Clearing matters because `Input.insertText` inserts at the caret rather than
@@ -335,7 +362,27 @@ async function typeIntoFieldInner(
   // no branch in which the insert below runs on an unverified document.
   await guard();
   trace.inserted = true;
-  await send("Input.insertText", { text: value }); // real keystrokes; value never returned
+  if (send.frameOrigin !== undefined) {
+    // In a frame: check and type in one step, tied to the element (src/frames.ts).
+    const r = await send<{ result: { value?: string } }>("Runtime.callFunctionOn", {
+      objectId,
+      functionDeclaration: FRAME_INSERT,
+      arguments: [{ value }, { value: send.frameOrigin }],
+      returnByValue: true,
+    }).catch((e) => {
+      // The frame's document is gone, so the step never ran: nothing was typed.
+      if ((e as CdpError)?.code === "cdp_error") trace.inserted = false;
+      throw e;
+    });
+    const s = r?.result?.value;
+    if (s !== "ok" && s !== "empty") {
+      trace.inserted = false;
+      if (s === "focus") throw new CdpError("focus_lost", `focus did not stay on ${selector}`);
+      throw new CdpError("frame_changed", "the frame is not the one that was checked");
+    }
+  } else {
+    await send("Input.insertText", { text: value }); // real keystrokes; value never returned
+  }
   // A background tab (document.visibilityState 'hidden', e.g. any non-active tab
   // of a windowed browser) silently drops Input.insertText: focus checks pass and
   // the field stays empty. Report that instead of {filled:true}.

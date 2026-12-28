@@ -44,6 +44,13 @@ The final re-assertion is *inside* `typeIntoField` (`src/inject.ts`), as the las
 
 Both facts are also required to be *knowable*: an empty `loaderId` fails closed as `tab_unavailable`, never as "unchanged".
 
+**A form inside a frame gets the same check, plus the frame's own.** Some sites keep the name and password boxes in an `<iframe>` of their own origin. When the top document has no matching box, the fill looks in frames (`scanFrames`, `src/frames.ts`), under these rules:
+
+- **The browser says what a frame's origin is**, never the page, the frame's `src` or `location.origin` (a sandboxed frame still shows the real site there). The frame and **every** frame above it must have exactly the origin the tab matched, at an http(s) address of that origin.
+- **Refused:** a frame of any other origin (subdomain, port and scheme count), a frame with a `sandbox` attribute or an opaque origin, `about:blank`, `srcdoc`, `data:` and `blob:` documents, and anything nested under one of those. The result then carries `refusedFrames` (`other_origin`, `sandboxed`, `no_own_address`) and a `hint`. Two frames that both match give `ambiguous_frame`; more than 40 give `too_many_frames`.
+- **Before every keystroke** the tab's guard runs, then the frame's: same frame, same origin, same `loaderId`, all the way up. The insert then checks origin, visibility and focus again and types in one step, tied to that one element, so a swapped frame or stolen focus gets nothing.
+- **A fill that stops part way says how far it got:** `reason` (`frame_changed`, `focus_lost`, ...) and `typed`, the names of the fields already typed. Never a value.
+
 ### 4. An opt-in per-use native Allow/Deny dialog
 
 **Off by default: fills are auto-approved.** The origin binding (§1, §2, §5) and the per-keystroke guard (§3) still run on every fill; only the human prompt is skipped. Set `APINJ_CONFIRM=1` (also `true`/`yes`/`on`) in the server's env to turn the dialog back on, for both logins and named secrets (`dialogRequired`, `src/consent.ts`).
@@ -148,22 +155,23 @@ Two smaller pieces ride along. Before focus, a username, password or secret box 
 | Tool | Arguments | Returns |
 | --- | --- | --- |
 | `list_credentials` | `domain` (required), `name?` | `{ credentials: [{ origin, username, backend, has_totp, sibling_hosts? }], reason? }` |
-| `fill_credential` | `tabId`, `domain`, `field: "username" \| "password"` (required), `name?`, `events?` | `{ filled, siblingHost?, reason?, hint? }` |
-| `login` | `tabId`, `domain` (required), `name?`, `submit?: boolean`, `events?` | `{ filled, submitted, submitVia?, passwordRemasked?, passwordVisible?, siblingHost?, reason?, hint? }` |
-| `fill_totp` | `tabId`, `domain` (required), `name?`, `selector?` | `{ filled, mappedOrigin?, siblingHost?, reason? }` |
-| `fill_secret` | `tabId`, `name` (required), `selector?`, `format?`, `events?` | `{ filled, reason? }` |
+| `fill_credential` | `tabId`, `domain`, `field: "username" \| "password"` (required), `name?`, `events?` | `{ filled, siblingHost?, reason?, hint?, inFrame?, typed?, refusedFrames? }` |
+| `login` | `tabId`, `domain` (required), `name?`, `submit?: boolean`, `events?` | `{ filled, submitted, submitVia?, passwordRemasked?, passwordVisible?, siblingHost?, reason?, hint?, inFrame?, typed?, refusedFrames? }` |
+| `fill_totp` | `tabId`, `domain` (required), `name?`, `selector?` | `{ filled, mappedOrigin?, siblingHost?, reason?, inFrame?, typed?, refusedFrames? }` |
+| `fill_secret` | `tabId`, `name` (required), `selector?`, `format?`, `events?` | `{ filled, reason?, inFrame?, typed?, refusedFrames? }` |
 | `save_credential` | `name`, `origin`, `username` (required), `replace?` | `{ saved, name, origin, username, backend }` or `{ saved: false, reason }` |
 | `save_totp` | `tabId`, `name`, `origin` (required), `account?`, `selector?`, `confirm?` | `{ saved, name, origin, account, verified, confirmTyped?, confirmReason? }` or `{ saved: false, reason }` |
 | `passkey_register` | `tabId`, `name`, `origin` (required), `selector?`, `timeoutMs?`, `replace?`, `rpId?` | `{ saved, name, origin, rpId }` or `{ saved: false, reason, rpId? }` |
 | `passkey_login` | `tabId`, `name` (required), `selector?`, `reload?`, `startOrigin?`, `timeoutMs?` | `{ used, reason? }` |
 | `passkey_decline` | `tabId` (required), `selector?`, `reload?`, `toPassword?`, `timeoutMs?` | `{ ok, passwordShown, passkeyRequest, clicked, reason? }` |
-| `fill_sms_code` | `tabId`, `domain` (required), `name?`, `selector?`, `since?`, `timeoutMs?`, `events?` | `{ filled, siblingHost?, reason? }` |
-| `fill_email_code` | `tabId`, `domain` (required), `name?`, `selector?`, `since?`, `timeoutMs?`, `events?` | `{ filled, siblingHost?, reason? }` |
+| `fill_sms_code` | `tabId`, `domain` (required), `name?`, `selector?`, `since?`, `timeoutMs?`, `events?` | `{ filled, siblingHost?, reason?, inFrame?, typed?, refusedFrames? }` |
+| `fill_email_code` | `tabId`, `domain` (required), `name?`, `selector?`, `since?`, `timeoutMs?`, `events?` | `{ filled, siblingHost?, reason?, inFrame?, typed?, refusedFrames? }` |
 
 - `tabId` is a **CDP target id**, always explicit, never "the active tab". A bare id is a tab in the `CDP_BASE` browser. `endpoint:<name>/<targetId>` (cdp-toolkit's selector form) is a tab in a browser named in `CDP_ENDPOINTS`; see [Several browsers](#several-browsers-named-endpoints).
 - `domain` is the domain of the *saved credential* (`github.com`), and must be a registrable domain.
 - `name` selects a specific credential when several share a domain: a Helium, Vivaldi or Arc row whose username is `name`, or the Keychain entry stored under `apinj:<name>`. A supplied `name` that matches nothing is a miss, never a substitution — returning a different account would show the wrong username in the dialog.
 - `login` is one origin check and **one** dialog for username + password (+ optional submit). `fill_credential` exists for identifier-first flows (Google, Microsoft) where the password field isn't on the page yet.
+- **A sign-in form in a frame.** `fill_credential`, `login`, `fill_totp`, `fill_secret` and the code tools look in the top document first, then in frames of the page's own origin ([rules](#3-the-origin-is-re-asserted-immediately-before-every-keystroke-the-toctou-close)). A fill in a frame returns `inFrame: true`. A box in the top document always wins: on a page with an email box of its own (a newsletter sign-up) next to the framed form, use `login`, which goes by the password box, not `fill_credential {field:"username"}`. The confirm box of `save_totp` and the passkey tools do not look in frames.
 - `fill_totp` reads the seed, computes the code, types it, and drops both. Neither is ever returned. The tab must match the credential's origin, or a **mapped** origin stored on the `apinj-totp:<name>` entry: the origin the seed was enrolled on, plus any `fill=` origins you add by hand. That is for enrolment confirm boxes on another origin than the login. A mapped fill names the mapped origin in the consent dialog, logs one stderr line (entry, mapped origin, credential origin; never the seed or the code) and returns `mappedOrigin`. The mapping is never a call argument. With a `name`, a seed saved as `apinj-totp:<site>-<name>` (`github-alice`) is found too when `apinj-totp:<name>` is missing, only if its account is `<name>`. With no `name`, when `apinj-totp:<domain>` is missing, the seed of the login the domain resolved to is used: `apinj-totp:<username>` or `<site>-<username>`, only if its account is that username and its stored origin is on the credential's site. See `docs/keychain-setup.md`.
 - `save_totp` stores an authenticator seed while you enrol, without the seed passing through the model: it reads the key from the element at `selector` inside the server (an `otpauth://` link, an element or input holding only the key, or a QR image via the browser's `BarcodeDetector`), or the page's one `otpauth://` link. There is no seed argument. The tab must be on `origin`. It refuses an existing seed, writes `apinj-totp:<name>` over `security -i` stdin with `origin` as the enrolment origin, reads it back and computes one code to prove it works; with `confirm: true` it types that first code into the one-time-code field on the same tab. It returns metadata only: never the seed, a mask of it, or a code.
 - `fill_secret` types a **named non-credential secret** — an SSN, a freeze PIN, a date of birth, an account number. It takes no `domain`: the Keychain entry `apinj:<name>` *is* the lookup key, and its stored origin is the binding. See [named secrets](#9-named-secrets-are-a-narrower-capability-not-a-selector-api) below and `docs/keychain-setup.md`.
@@ -184,7 +192,7 @@ Two smaller pieces ride along. Before focus, a username, password or secret box 
 - **Which box is the username.** A `text`, `email` or `tel` box whose `autocomplete` token is `username`, `email` or `tel`, or whose name, id, placeholder or label (`<label for>`, a wrapping `<label>`, `aria-label`, `aria-labelledby`) says user, email, phone, mobile, login or account: so `email-or-phonenumber`, a box labelled only "Email or phone number" and a `type=tel` phone box all count. A site search, promo-code, postal-code or captcha box is never picked, not even as the only box on the page; with none of the above, a single remaining box is used and two or more give `no_username_field`.
 - `events` fires a synthetic `keydown`/`keypress`/`keyup`/`change` burst after the insert. `Input.insertText` fires native `beforeinput`/`input` but **no keyboard events**, so a validator wired to `keyup` shows "criteria not met" against a value that is actually correct. Opt-in, because synthesising key events makes the page believe a human typed.
 
-Common `reason` codes: `origin_mismatch`, `user_denied`, `consent_timeout` (the dialog gave up), `request_cancelled` (the caller cancelled or disconnected before the keystroke), `navigated_during_consent`, `no_origin_binding`, `no_password` (a code-only entry on a password path), `not_found`, `vault_locked`, `vault_error`, `focus_lost`, `input_dropped` (the keystrokes landed nothing even after the tab was brought to the front once), `ambiguous_password_field`, `no_password_field`, `no_username_field`, `no_otp_field`, `no_submit_button`, `submit_no_effect`, `submit_unconfirmed`, `no_totp`, `bad_domain`, `tab_unavailable`, `unknown_endpoint`, `endpoint_read_only`, `endpoint_config_error`.
+Common `reason` codes: `origin_mismatch`, `user_denied`, `consent_timeout` (the dialog gave up), `request_cancelled` (the caller cancelled or disconnected before the keystroke), `navigated_during_consent`, `no_origin_binding`, `no_password` (a code-only entry on a password path), `not_found`, `vault_locked`, `vault_error`, `focus_lost`, `input_dropped` (the keystrokes landed nothing even after the tab was brought to the front once), `frame_changed` (the frame went away, was replaced or is no longer allowed), `ambiguous_frame`, `too_many_frames`, `ambiguous_password_field`, `no_password_field`, `no_username_field`, `no_otp_field`, `no_submit_button`, `submit_no_effect`, `submit_unconfirmed`, `no_totp`, `bad_domain`, `tab_unavailable`, `unknown_endpoint`, `endpoint_read_only`, `endpoint_config_error`.
 
 `fill_secret` adds: `name_required`, `bad_name`, `bad_format`, `format_mismatch`, `selector_not_allowed`, `kind_not_allowed`, `field_not_visible`, `no_secret_field`, `ambiguous_secret_field`.
 
@@ -492,6 +500,12 @@ bun run verify:live-submit-toggle
 # Playwright headless shell reports them visible): set APINJ_LIVE_BROWSER to one,
 # e.g. a Helium binary (measured there). Same throwaway port and profile, never 9222.
 APINJ_LIVE_BROWSER=<chromium binary> bun run verify:live-hidden-tab-login
+
+# Sign-in forms inside frames: same-origin ones are filled; other-origin, sandboxed,
+# about:blank, srcdoc, data: and nested-under-foreign ones are not; a frame swapped or
+# robbed of focus mid-fill gets nothing more. Runs twice, once with a process per site.
+# Same kind of throwaway browser.
+bun run verify:live-frame-login
 
 # The Bitwarden backend (issue #22) end to end: a real bw serve, the real unlock,
 # list, login, a refused wrong origin and fill_totp, with the vault checked locked

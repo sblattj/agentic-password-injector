@@ -28,6 +28,10 @@ export interface Send {
   <T = any>(method: string, params?: Record<string, unknown>): Promise<T>;
   /** Subscribe to this connection's CDP events; returns the unsubscribe. Absent on a connection with no event stream. */
   on?: (listener: CdpListener) => () => void;
+  /** Set only on a `Send` whose page-world lookups run in a frame (src/frames.ts): the connection's own `Send`. */
+  root?: Send;
+  /** Set only on such a `Send`: the origin that frame, and every frame above it, must still have when typing. */
+  frameOrigin?: string;
 }
 
 export interface Dispatcher { send: Send; handle: (raw: string) => void; pendingCount: () => number }

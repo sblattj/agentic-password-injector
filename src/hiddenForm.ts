@@ -34,7 +34,7 @@ import type { Send } from "./cdp.ts";
 
 export interface HiddenFormProbe {
   visibility: string;
-  /** Form controls in the document (open shadow roots included). */
+  /** Form controls in the document (open shadow roots and same-origin frames included). */
   controls: number;
   /** Length of the body's text, trimmed and capped. */
   textLength: number;
@@ -46,7 +46,9 @@ export const HIDDEN_FORM_WAIT_MS = 1_500;
 export const HIDDEN_FORM_PROBE_EXPRESSION =
   "(function(){var Q='input:not([type=hidden]),textarea,select,button,[contenteditable]:not([contenteditable=false])';" +
   "var n=0;var walk=function(root){n+=root.querySelectorAll(Q).length;var all=root.querySelectorAll('*');" +
-  "for(var i=0;i<all.length&&i<5000;i++){if(all[i].shadowRoot)walk(all[i].shadowRoot);}};" +
+  "for(var i=0;i<all.length&&i<5000;i++){if(all[i].shadowRoot)walk(all[i].shadowRoot);" +
+  // Same-origin frames count too: a sign-in form can sit in one (src/frames.ts).
+  "if(all[i].tagName==='IFRAME'){var d=null;try{d=all[i].contentDocument;}catch(e){}if(d)walk(d);}}};" +
   "try{walk(document);}catch(e){}" +
   "var t=0;try{t=(document.body?document.body.innerText||'':'').replace(/\\s+/g,' ').trim().length;}catch(e){}" +
   "return {visibility:document.visibilityState,controls:n,textLength:Math.min(t,100000)};})()";

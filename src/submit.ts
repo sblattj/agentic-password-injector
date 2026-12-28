@@ -170,7 +170,14 @@ export function submitPointExpr(token: string): string {
     `if(!(r.width>0&&r.height>0))return null;const x=r.left+r.width/2,y=r.top+r.height/2;` +
     `let t=document.elementFromPoint(x,y);const hit=(e)=>!!e&&(e===b||b.contains(e));let ok=hit(t);` +
     `while(!ok&&t&&t.shadowRoot){const u=t.shadowRoot.elementFromPoint(x,y);if(!u||u===t)break;t=u;ok=hit(t)}` +
-    `if(!ok)return null;return {x,y}})()`;
+    `if(!ok)return null;` +
+    // In a frame: the mouse works in the top viewport, so add each frame's place
+    // in its parent. Null when something covers the frame there, or it is out of reach.
+    `let X=x,Y=y;try{for(let w=window;w!==w.top;w=w.parent){const f=w.frameElement,q=f.getBoundingClientRect(),c=w.parent.getComputedStyle(f);` +
+    `const sx=f.offsetWidth?q.width/f.offsetWidth:1,sy=f.offsetHeight?q.height/f.offsetHeight:1;` +
+    `X=q.left+(f.clientLeft+parseFloat(c.paddingLeft)+X)*sx;Y=q.top+(f.clientTop+parseFloat(c.paddingTop)+Y)*sy;` +
+    `if(f.getRootNode().elementFromPoint(X,Y)!==f)return null}}catch(_){return null}` +
+    `return {x:X,y:Y}})()`;
 }
 
 /**
@@ -341,7 +348,7 @@ export async function submitLogin(
       try { await guard(); }
       catch (e) {
         if (!(e instanceof GateAbort)) throw e;
-        return e.reason === "navigated_during_consent" ? finish({ submitted: true, submitVia: via }) : not("submit_unconfirmed", via);
+        return e.reason === "navigated_during_consent" || e.reason === "frame_changed" ? finish({ submitted: true, submitVia: via }) : not("submit_unconfirmed", via);
       }
       // The guard was a round-trip: a request may have gone out during it.
       return net.sent() ? not("submit_unconfirmed", via) : null;

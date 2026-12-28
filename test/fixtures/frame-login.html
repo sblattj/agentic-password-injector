@@ -1,0 +1,95 @@
+<!doctype html><meta charset="utf-8"><title>apinj sign-in form inside a frame</title>
+<style>iframe{display:block;width:420px;height:170px;border:3px solid #999;padding:5px;margin:7px}</style>
+<body>
+<!--
+  One file, several pages, picked by the path and ?case=:
+    /page?case=X  the top document: puts the sign-in form in a frame, per case
+    /form?kind=K  the framed form. K: login (default), idfirst, otp, secret, shadow
+    /nest?to=URL  a document whose only content is a frame of URL
+  Origins: the server listens on two ports; ?other= is the second port (another
+  origin on the same site) and b.localhost is another site.
+-->
+<div id="host"></div>
+<script>
+const q = new URLSearchParams(location.search);
+const host = document.getElementById('host');
+const SELF = location.origin, PORT = q.get('other') || '', SITE = SELF.replace('//localhost', '//b.localhost');
+const BOXES = '<input name="user" type="email" autocomplete="username"><input name="pw" type="password">';
+
+function frame(attrs) {
+  const f = document.createElement('iframe');
+  for (const [k, v] of Object.entries(attrs)) f.setAttribute(k, v);
+  host.append(f);
+  return f;
+}
+
+if (location.pathname === '/form') {
+  const kind = q.get('kind') || 'login';
+  if (kind === 'shadow') {
+    customElements.define('x-box', class extends HTMLElement {
+      constructor() {
+        super();
+        this.attachShadow({ mode: 'open' }).innerHTML = `<input type="${this.getAttribute('kind')}">`;
+      }
+      get value() { return this.shadowRoot.querySelector('input').value; }
+    });
+    host.innerHTML = '<form><x-box id="u" kind="text"></x-box><x-box id="p" kind="password"></x-box><button>Sign in</button></form>';
+  } else {
+    host.innerHTML = '<form>' + ({
+      login: BOXES.replace('name="user"', 'name="user" id="u"').replace('name="pw"', 'name="pw" id="p"'),
+      idfirst: '<input id="u" type="text" name="identifier">',
+      otp: '<input id="c" type="text" autocomplete="one-time-code">',
+      secret: '<input id="p" type="password">',
+    })[kind] + '<button>Sign in</button></form>';
+  }
+  window.trusted = [];
+  for (const t of ['input', 'change']) document.addEventListener(t, (e) => { if (e.isTrusted) trusted.push(t); });
+  const need = q.get('need'); // "trusted": only a trusted click signs in
+  document.querySelector('button').addEventListener('click', (e) => { if (need === 'trusted' && !e.isTrusted) e.preventDefault(); });
+  document.querySelector('form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const v = (id) => (document.getElementById(id) || {}).value || '';
+    await fetch('/login', { method: 'POST', body: JSON.stringify({ u: v('u'), p: v('p') }) });
+    location.href = '/done';
+  });
+  // What the framed page does to itself or its parent while it is being filled.
+  const on = q.get('on');
+  if (on) document.addEventListener(q.get('when') || 'input', (e) => {
+    if (!e.isTrusted) return;
+    if (on === 'swap') parent.postMessage('swap', '*');
+    if (on === 'leave') location.href = q.get('to');
+    if (on === 'steal') parent.postMessage('steal', '*');
+  }, { capture: true });
+} else if (location.pathname === '/nest') {
+  frame({ src: q.get('to') });
+} else if (location.pathname === '/page') {
+  const other = `${PORT}/form`;
+  const cases = {
+    same: () => frame({ src: `/form?${q.get('form') || ''}` }),
+    nested: () => frame({ src: `/nest?to=${encodeURIComponent('/form')}` }),
+    topfirst: () => { host.innerHTML = `<form>${BOXES}</form>`; frame({ src: '/form' }); },
+    port: () => frame({ src: other }),
+    site: () => frame({ src: `${SITE}/form` }),
+    sandbox: () => frame({ src: '/form', sandbox: 'allow-scripts allow-forms' }),
+    sandboxsame: () => frame({ src: '/form', sandbox: 'allow-scripts allow-forms allow-same-origin' }),
+    cspsandbox: () => frame({ src: '/form?csp=1' }),
+    blank: () => { const f = frame({}); f.contentDocument.body.innerHTML = BOXES; },
+    srcdoc: () => frame({ srcdoc: BOXES }),
+    data: () => frame({ src: `data:text/html,${encodeURIComponent(BOXES)}` }),
+    blob: () => frame({ src: URL.createObjectURL(new Blob([BOXES], { type: 'text/html' })) }),
+    underport: () => frame({ src: `${PORT}/nest?to=${encodeURIComponent(`${SELF}/form`)}` }),
+    undersite: () => frame({ src: `${SITE}/nest?to=${encodeURIComponent(`${SELF}/form`)}` }),
+    two: () => { frame({ src: '/form' }); frame({ src: '/form' }); },
+    clear: () => frame({ src: '/form', style: 'opacity:0' }),
+    // A real form next to a foreign copy of it: only the real one may be filled.
+    beside: () => { frame({ src: other }); frame({ src: `/form?${q.get('form') || ''}`, id: 'mine' }); frame({ src: `${SITE}/form` }); },
+  };
+  cases[q.get('case')]();
+  addEventListener('message', (e) => {
+    const f = document.getElementById('mine') || host.querySelector('iframe');
+    if (e.data === 'swap') { const n = document.createElement('iframe'); n.src = q.get('to') || other; f.replaceWith(n); }
+    if (e.data === 'steal') host.querySelector('iframe').focus();
+  });
+}
+</script>
+</body>

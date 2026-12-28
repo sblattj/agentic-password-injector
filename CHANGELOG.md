@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **A sign-in form inside a frame of the page's own origin is filled.** Some
+  sites keep the name and password boxes in an `<iframe>` of their own origin;
+  `fill_credential` and `login` answered `no_password_field` there. They,
+  `fill_totp`, `fill_secret` and the code tools now look in such frames when
+  the top document has no matching box, and return `inFrame: true`. The
+  browser's own record of the frame decides, never the page: the frame and
+  every frame above it must have exactly the origin the tab matched. The
+  tab's and the frame's origin and `loaderId` are read again right before
+  every insert, and the insert checks focus and types in one step.
+- **Frames that are never filled**: another origin, sandboxed or opaque,
+  `about:blank`, `srcdoc`, `data:` and `blob:`, and anything nested under one.
+  When no box is found the result names them (`refusedFrames`, with a `hint`).
+  Two frames that both match are `ambiguous_frame`.
+- **A fill in a frame that stops part way says how far it got**: `typed` lists
+  the fields already typed (names only), with `frame_changed` when the frame
+  went away or was replaced.
+- `bun run verify:live-frame-login`: a headless test browser (own temp profile
+  and port) against local fixture pages, with and without a process per site.
+
+Filling in the top document and in open shadow roots is unchanged.
+
 ## [0.20.0] - 2026-12-18
 
 ### Added

@@ -104,6 +104,8 @@ function trackContexts(send: Send & { on: NonNullable<Send["on"]> }): { contexts
  */
 export async function openSaveOfferQuieter(send: Send, env: Record<string, string | undefined> = process.env): Promise<SaveOfferQuieter> {
   if (saveOffersAllowed(env) || typeof send.on !== "function") return NOOP;
+  // One list per connection: a frame's scoped `Send` shares its tab's.
+  send = send.root ?? send;
   const { contexts, fresh } = trackContexts(send as Send & { on: NonNullable<Send["on"]> });
   if (fresh) {
     try {

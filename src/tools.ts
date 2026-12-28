@@ -12,8 +12,9 @@ import { messagesSource } from "./codes/messages.ts";
 import type { CodeSource } from "./codes/types.ts";
 import { tabRefReason } from "./endpoints.ts";
 import { submitFallbackMs, submitLogin } from "./submit.ts";
-import { GateAbort, fail, gatedOnOrigin, type FillResult, type GateDeps, type Guard } from "./gated.ts";
+import { GateAbort, PASSTHROUGH_REASONS, fail, gatedOnOrigin, type FillResult, type GateDeps, type Guard } from "./gated.ts";
 import { frontTab } from "./front.ts";
+import { REFUSED_FRAMES_HINT, scanFrames, type FrameScan } from "./frames.ts";
 import { drawHiddenForm, type HiddenFormReport } from "./hiddenForm.ts";
 import { VISIBLE_FN, detectLoginFields, inspectField, typeIntoField, type TypeOptions } from "./inject.ts";
 import { SECRET_FORMATS, isSecretFormat, shape, type SecretFormat } from "./secret.ts";
@@ -89,6 +90,8 @@ export interface Deps {
    * behaviour; undefined back means the page was not hidden and blank.
    */
   drawHiddenForm?: (send: Send) => Promise<HiddenFormReport | undefined>;
+  /** The frames of the tab's own origin a field may be looked for in (src/frames.ts). Absent = top document only. */
+  scanFrames?: (send: Send, guard: Guard, bound: string) => Promise<FrameScan>;
 }
 
 const realSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -117,6 +120,7 @@ export const REAL_DEPS: Deps = {
   siblingHosts: (savedOrigin) => keychainSiblingHosts(savedOrigin),
   log: (line) => console.error(line),
   drawHiddenForm: (send) => drawHiddenForm(send),
+  scanFrames,
 };
 
 // ── Shapes ───────────────────────────────────────────────────────────────────
@@ -531,12 +535,12 @@ export async function fillCredential(args: unknown, d: Deps = REAL_DEPS): Promis
   if (!field) return fail("bad_field");
   const events = Boolean(a.events);
 
-  return gated(d, (args ?? {}) as any, async (send, cred, guard) => {
+  return gated(d, (args ?? {}) as any, async (send, cred, guard, bound) => {
     // Gate on the REQUESTED field only. Identifier-first flows (Google, Microsoft)
     // show a username box with no password field on the page yet — demanding a
     // password field here would break the exact case per-field filling exists for.
     if (field === "username") {
-      const { found: sel, hint } = await findOnHiddenPage(send, d, async () => {
+      const at = await findField(send, guard, bound, d, async (send) => {
         const fields = await d.detectLoginFields(send);
         // detectLoginFields anchors on the password input, so it yields nothing at
         // all on an identifier-first page; probe for the username box directly.
@@ -549,22 +553,26 @@ export async function fillCredential(args: unknown, d: Deps = REAL_DEPS): Promis
         if (!s) s = chooseUsernameField(await d.probeFields(send, USER_ATTR, nextToken("user"), { deep: true }));
         return s;
       });
-      if (!sel) return failWithHint("no_username_field", hint);
-      await guard();
-      await d.typeIntoField(send, sel, cred.username, guard, { events, kind: "username" });
-      return { filled: true };
+      if (!at.found) return notFound("no_username_field", at);
+      const sel = at.found;
+      return typeInto(at, async (type) => {
+        await type("username", (send, guard) => d.typeIntoField(send, sel, cred.username, guard, { events, kind: "username" }));
+        return { filled: true };
+      });
     }
 
-    const { found: fields, hint } = await findOnHiddenPage(send, d, () => detectPasswordForm(send, d));
-    if (fields?.ambiguous) return fail("ambiguous_password_field");
-    if (!fields?.pass) return failWithHint("no_password_field", hint);
+    const at = await findField(send, guard, bound, d, (send) => detectPasswordForm(send, d));
+    if (at.found?.ambiguous) return fail("ambiguous_password_field");
+    const pass = at.found?.pass;
+    if (!pass) return notFound("no_password_field", at);
     let secret: string;
     try { secret = await cred.getSecret(); } catch (e) { return fail(secretFailReason(e)); }
     try {
-      await guard();
-      await d.typeIntoField(send, fields.pass, secret, guard, { events, kind: "password" });
+      return await typeInto(at, async (type) => {
+        await type("password", (send, guard) => d.typeIntoField(send, pass, secret, guard, { events, kind: "password" }));
+        return { filled: true };
+      });
     } finally { secret = ""; }
-    return { filled: true };
   }, undefined, undefined, { needsPassword: field === "password" });
 }
 
@@ -584,6 +592,82 @@ async function findOnHiddenPage<T>(send: Send, d: Deps, find: () => Promise<T | 
   return again !== null ? { found: again } : { found: null, hint: report.hint };
 }
 
+// ── top document, then frames ───────────────────────────────────────────────
+
+/** A found field and where it is: the tab's own `send`/`guard`, or a frame's. */
+interface Found<T> { found: T | null; send: Send; guard: Guard; inFrame: boolean; reason?: string; hint?: string; refusedFrames?: string[] }
+
+/**
+ * Look in the top document first, exactly as before frames were searched. Only
+ * when it has no answer, look in each frame of the page's own origin
+ * (src/frames.ts). Two frames that both answer is a refusal, not a guess.
+ */
+async function findField<T>(send: Send, guard: Guard, bound: string, d: Deps, find: (send: Send) => Promise<T | null>): Promise<Found<T>> {
+  let refused: string[] = [];
+  const look = async (): Promise<Found<T> | null> => {
+    const top = await find(send);
+    if (top !== null) return { found: top, send, guard, inFrame: false };
+    if (!d.scanFrames) return null;
+    const scan = await d.scanFrames(send, guard, bound);
+    refused = scan.refused;
+    if (scan.tooMany) return { found: null, send, guard, inFrame: true, reason: "too_many_frames" };
+    const hits: Found<T>[] = [];
+    for (const p of scan.places) {
+      let v: T | null;
+      // A frame that changed while it was read could be a second match: refuse, do not skip it.
+      try { v = await find(p.send); }
+      catch { return { found: null, send, guard, inFrame: true, reason: "frame_changed" }; }
+      if (v !== null) hits.push({ found: v, send: p.send, guard: p.guard, inFrame: true });
+    }
+    return hits.length > 1 ? { found: null, send, guard, inFrame: true, reason: "ambiguous_frame" } : hits[0] ?? null;
+  };
+  const { found, hint } = await findOnHiddenPage(send, d, look);
+  if (found) return found;
+  const why = refused.length ? { refusedFrames: refused, hint: hint ? `${hint} ${REFUSED_FRAMES_HINT}` : REFUSED_FRAMES_HINT } : { hint };
+  return { found: null, send, guard, inFrame: false, ...why };
+}
+
+function notFound(reason: string, at: Found<unknown>): FillResult {
+  const r = failWithHint(at.reason ?? reason, at.hint);
+  return at.refusedFrames ? { ...r, refusedFrames: at.refusedFrames } : r;
+}
+
+type TypedField = NonNullable<FillResult["typed"]>[number];
+type TypeStep = (field: TypedField, put: (send: Send, guard: Guard) => Promise<void>) => Promise<void>;
+
+/**
+ * Runs the keystrokes of one fill, a guard before each. In the top document a
+ * failure is thrown on, as always. In a frame the answer also says how far the
+ * fill got: the names of the fields already typed, never a value.
+ */
+async function typeInto(at: Found<unknown>, run: (type: TypeStep) => Promise<FillResult>): Promise<FillResult> {
+  const typed: TypedField[] = [];
+  let typing = false;
+  try {
+    const r = await run(async (field, put) => {
+      typing = true;
+      await at.guard();
+      await put(at.send, at.guard);
+      typing = false;
+      typed.push(field);
+    });
+    return at.inFrame && r.filled ? { ...r, inFrame: true } : r;
+  } catch (e) {
+    if (!at.inFrame || !typing) throw e;
+    const code = e instanceof GateAbort ? e.reason : (e as CdpError)?.code;
+    // A dead execution context or element: the frame's document is gone.
+    const reason = code === "cdp_error" ? "frame_changed" : code && PASSTHROUGH_REASONS.has(code) ? code : "tab_unavailable";
+    return { ...fail(reason), inFrame: true, typed };
+  }
+}
+
+/** A caller's selector as a `findField` lookup. In a frame the field must also be visible: nobody can see it is wrong. */
+const bySelector = (d: Deps, tab: Send, selector: string) => async (send: Send): Promise<string | null> => {
+  if (!d.scanFrames) return selector;
+  const info = await d.inspectField(send, selector);
+  return info && (send === tab || info.visible) ? selector : null;
+};
+
 /** Detection for the password paths: a miss is null, an ambiguity is an answer (it must refuse, not retry). */
 async function detectPasswordForm(send: Send, d: Deps) {
   const f = await d.detectLoginFields(send);
@@ -597,25 +681,27 @@ const failWithHint = (reason: string, hint?: string): FillResult => (hint ? { ..
 export async function login(args: unknown, d: Deps = REAL_DEPS): Promise<FillResult> {
   const submit = Boolean((args as { submit?: unknown } | null)?.submit);
   const events = Boolean((args as { events?: unknown } | null)?.events);
-  return gated(d, (args ?? {}) as any, async (send, cred, guard) => {
-    const { found: fields, hint } = await findOnHiddenPage(send, d, () => detectPasswordForm(send, d));
-    if (fields?.ambiguous) return fail("ambiguous_password_field");
-    if (!fields?.pass) return failWithHint("no_password_field", hint);
+  return gated(d, (args ?? {}) as any, async (send, cred, guard, bound) => {
+    const at = await findField(send, guard, bound, d, (send) => detectPasswordForm(send, d));
+    if (at.found?.ambiguous) return fail("ambiguous_password_field");
+    const { user, pass } = at.found ?? {};
+    if (!pass) return notFound("no_password_field", at);
 
     let secret: string;
     try { secret = await cred.getSecret(); } catch (e) { return fail(secretFailReason(e)); }
+    let done: FillResult;
     try {
       // A guard before EACH keystroke, not one before the pair: the username fill
       // is itself a round-trip the page can navigate under.
-      if (fields.user) {
-        await guard();
-        await d.typeIntoField(send, fields.user, cred.username, guard, { events, kind: "username" });
-      }
-      await guard();
-      await d.typeIntoField(send, fields.pass, secret, guard, { events, kind: "password" });
+      done = await typeInto(at, async (type) => {
+        if (user) await type("username", (send, guard) => d.typeIntoField(send, user, cred.username, guard, { events, kind: "username" }));
+        await type("password", (send, guard) => d.typeIntoField(send, pass, secret, guard, { events, kind: "password" }));
+        return { filled: true };
+      });
     } finally {
       secret = ""; // drop the plaintext the moment the keystrokes are out
     }
+    if (!done.filled) return done;
 
     if (submit) {
       // The fill was itself several round-trips; a navigation that lands after
@@ -623,14 +709,21 @@ export async function login(args: unknown, d: Deps = REAL_DEPS): Promise<FillRes
       // attacker document (no secret at risk, but the human authorised a submit
       // on THEIR bank, not a click on whatever replaced it). Guard, then click.
       // What counts as submitted, and when a second step may run: src/submit.ts.
-      await guard();
-      return { filled: true, ...(await submitLogin(send, guard, d.sleep ?? realSleep, submitFallbackMs(), fields.pass)) };
+      await at.guard();
+      return { ...done, ...(await submitLogin(at.send, at.guard, d.sleep ?? realSleep, submitFallbackMs(), pass)) };
     }
-    return { filled: true, submitted: false };
+    return { ...done, submitted: false };
   }, undefined, undefined, { needsPassword: true });
 }
 
 // ── fill_totp ────────────────────────────────────────────────────────────────
+
+/** The one-time-code box: the caller's selector, else the chooser. A selector nothing matches still fails at the top document, as before. */
+async function findCodeBox(send: Send, guard: Guard, bound: string, d: Deps, selector: string | null): Promise<Found<string>> {
+  if (!selector) return findField(send, guard, bound, d, async (s) => chooseOtpField(await d.probeFields(s, OTP_ATTR, nextToken("otp"))));
+  const at = await findField(send, guard, bound, d, bySelector(d, send, selector));
+  return at.found || at.reason || at.refusedFrames ? at : { ...at, found: selector };
+}
 
 export async function fillTotp(args: unknown, d: Deps = REAL_DEPS): Promise<FillResult> {
   const a = (args ?? {}) as { selector?: unknown; domain?: unknown; name?: unknown };
@@ -670,24 +763,28 @@ export async function fillTotp(args: unknown, d: Deps = REAL_DEPS): Promise<Fill
     } else seed = d.keychainTotpSeed(entryName);
     if (!seed) return fail("no_totp");
 
-    let sel = selector;
-    if (!sel) sel = chooseOtpField(await d.probeFields(send, OTP_ATTR, nextToken("otp")));
-    if (!sel) return fail("no_otp_field");
+    const at = await findCodeBox(send, guard, bound, d, selector);
+    if (!at.found) return notFound("no_otp_field", at);
+    const sel = at.found;
 
     let code: string;
     try { code = d.totpCode(seed); } catch { return fail("bad_totp_seed"); }
+    let done: FillResult;
     try {
-      await guard();
-      await d.typeIntoField(send, sel, code, guard, { kind: "code" });
+      done = await typeInto(at, async (type) => {
+        await type("code", (send, guard) => d.typeIntoField(send, sel, code, guard, { kind: "code" }));
+        return { filled: true };
+      });
     } finally { code = ""; }
+    if (!done.filled) return done;
     // A sibling fill is reported by `gated` (siblingHost), not as a mapping.
-    if (viaSibling || originMatches(bound, savedOriginFor(cred))) return { filled: true };
+    if (viaSibling || originMatches(bound, savedOriginFor(cred))) return done;
     // A mapped fill is never silent: one stderr line per use, names only.
     (d.log ?? ((l: string) => console.error(l)))(
       `[agentic-password-injector] fill_totp: apinj-totp:${entryName.replace(/[^\x21-\x7e]/g, "?")} typed on mapped origin ${bound} ` +
       `(credential bound to ${savedOriginFor(cred)})`,
     );
-    return { filled: true, mappedOrigin: bound };
+    return { ...done, mappedOrigin: bound };
   // A stored Keychain mapping belongs to the Keychain seed; a Bitwarden seed is typed on its bound origin (and siblings) only.
   }, undefined, pickEntry);
 }
@@ -779,25 +876,26 @@ export async function fillSecret(args: unknown, d: Deps = REAL_DEPS): Promise<Fi
   return gatedOnOrigin(
     d, tabId, savedOrigin,
     () => d.confirmSecret(savedOrigin, name),
-    async (send, guard) => {
-      let sel = selector;
-      if (!sel) {
+    async (send, guard, bound) => {
+      const at = await findField<{ sel?: string; ambiguous?: boolean }>(send, guard, bound, d, async (s) => {
+        if (selector) return (await bySelector(d, send, selector)(s)) ? { sel: selector } : null;
         // Deep, and password boxes included: the chooser needs to SEE a password
         // field to pick it when `kind=text` is absent, and to see the other
         // candidates in order to refuse when there is more than one.
-        const fields = await d.probeFields(send, SECRET_ATTR, nextToken("sec"), { deep: true, includePassword: true });
+        const fields = await d.probeFields(s, SECRET_ATTR, nextToken("sec"), { deep: true, includePassword: true });
         const c = chooseSecretField(fields, { kindText });
-        if (c.ambiguous) return fail("ambiguous_secret_field");
-        sel = c.sel ?? null;
-      }
-      if (!sel) return fail("no_secret_field");
+        return c.sel || c.ambiguous ? c : null;
+      });
+      if (at.found?.ambiguous) return fail("ambiguous_secret_field");
+      const sel = at.found?.sel;
+      if (!sel) return notFound("no_secret_field", at);
 
       // Re-read the field the injection will actually resolve to, on BOTH paths.
       // On the selector path this is where `kind` is enforced at all; on the
       // probe path it re-checks the same element through the same piercing
       // resolver the keystroke will use, so the type that was approved is the
       // type that gets typed into.
-      const info = await d.inspectField(send, sel);
+      const info = await d.inspectField(at.send, sel);
       if (!info) return fail("no_secret_field");
       // An opacity:0 input still takes focus, so the focus verification alone
       // does not rule out an invisible capture box (I5).
@@ -814,10 +912,11 @@ export async function fillSecret(args: unknown, d: Deps = REAL_DEPS): Promise<Fi
         return fail(code === "vault_locked" || code === "vault_error" ? code : shapeFailReason(e));
       }
       try {
-        await guard();
-        await d.typeIntoField(send, sel, value, guard, { events, kind: "secret" });
+        return await typeInto(at, async (type) => {
+          await type("secret", (send, guard) => d.typeIntoField(send, sel, value, guard, { events, kind: "secret" }));
+          return { filled: true };
+        });
       } finally { value = ""; }
-      return { filled: true };
     },
   );
 }
@@ -896,7 +995,7 @@ async function fillCode(kind: "sms" | "email", args: unknown, d: Deps, c: CodeDe
   // whole `wait` is available.
   const callDeadline = c.now() + Math.max(wait, consentTimeoutS() * 1000);
 
-  return gated(d, (args ?? {}) as any, async (send, cred, guard) => {
+  return gated(d, (args ?? {}) as any, async (send, cred, guard, bound) => {
     let host: string;
     try { host = new URL(cred.origin).hostname.toLowerCase(); } catch { return fail("no_origin_binding"); }
 
@@ -928,13 +1027,14 @@ async function fillCode(kind: "sms" | "email", args: unknown, d: Deps, c: CodeDe
     try {
       // The field is chosen AFTER the code arrived: many pages render the
       // one-time-code box only once the code has been sent.
-      let sel = selector;
-      if (!sel) sel = chooseOtpField(await d.probeFields(send, OTP_ATTR, nextToken("otp")));
-      if (!sel) return fail("no_otp_field");
-      await guard();
-      await d.typeIntoField(send, sel, code, guard, { events, kind: "code" });
+      const at = await findCodeBox(send, guard, bound, d, selector);
+      if (!at.found) return notFound("no_otp_field", at);
+      const sel = at.found, value = code;
+      return await typeInto(at, async (type) => {
+        await type("code", (send, guard) => d.typeIntoField(send, sel, value, guard, { events, kind: "code" }));
+        return { filled: true };
+      });
     } finally { code = ""; }
-    return { filled: true };
   }, (_cred, bound) => c.confirm(promptKind, bound));
 }
 
@@ -1034,7 +1134,7 @@ register(
 
 register(
   "fill_credential",
-  "Type ONE field (username or password) of a saved credential into the tab's login form, after an origin match and user consent. Returns only {filled, reason?}.",
+  "Type ONE field (username or password) of a saved credential into the tab's login form, after an origin match and user consent. Looks in the top document, then in frames of the page's own origin (inFrame:true); a frame of another origin, a sandboxed one, about:blank and srcdoc are never filled. Returns only {filled, reason?, hint?, inFrame?, typed?, refusedFrames?}.",
   {
     type: "object",
     properties: {
@@ -1050,7 +1150,7 @@ register(
 
 register(
   "login",
-  "Fill username and password into the tab's login form behind a single origin match and one consent prompt, optionally submitting. Returns only {filled, submitted, submitVia?, reason?, hint?, passwordRemasked?, passwordVisible?}. submitted is true only when the page moved on.",
+  "Fill username and password into the tab's login form behind a single origin match and one consent prompt, optionally submitting. Looks in the top document, then in frames of the page's own origin (inFrame:true); a frame of another origin, a sandboxed one, about:blank and srcdoc are never filled. If a fill in a frame stops part way, typed names the fields already typed. Returns only {filled, submitted, submitVia?, reason?, hint?, passwordRemasked?, passwordVisible?, inFrame?, typed?, refusedFrames?}. submitted is true only when the page moved on.",
   {
     type: "object",
     properties: {
