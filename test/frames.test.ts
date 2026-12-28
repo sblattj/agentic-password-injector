@@ -31,6 +31,7 @@ for (const [name, child] of [
   ["srcdoc that inherits the origin", node("x", "about:srcdoc", [], O)],
   ["blob: that inherits the origin", node("x", `blob:${O}/1`, [], O)],
   ["data:", node("x", "data:text/html,x", [], "://")],
+  ["a document its parent wrote, which carries the parent's address", node("x", `${O}/`)],
   ["a frame with no loaderId", { frame: { id: "x", url: `${O}/form`, securityOrigin: O } }],
   ["a frame with no origin", { frame: { id: "x", url: `${O}/form`, loaderId: "L" } }],
 ] as [string, FrameNode][]) {
@@ -209,6 +210,68 @@ test("a miss names the kinds of frame that were not searched", async () => {
   const r = await login(args, d);
   expect(r).toMatchObject({ filled: false, reason: "no_password_field", refusedFrames: ["other_origin"] });
   expect(r.hint).toContain("never searched or filled");
+});
+
+const box = (over: object) => ({ sel: "#b", type: "text", name: "", id: "", placeholder: "", label: "", autocomplete: "", focused: false, ...over });
+
+test("in a frame only a box labelled for the job is picked, never a lone or a focused one", async () => {
+  for (const [fields, filled] of [
+    [[box({})], false],
+    [[box({ focused: true }), box({ sel: "#c" })], false],
+    [[box({ name: "username" }), box({ sel: "#c" })], true],
+  ] as const) {
+    const f = frameSend();
+    const { d } = deps([{ send: f }], { probeFields: async (s: Send) => (s === f ? [...fields] : []) as any });
+    expect((await fillCredential({ ...args, field: "username" }, d)).filled).toBe(filled);
+    const code = fields.map((x) => (x.name ? { ...x, name: "otp" } : x));
+    const t = deps([{ send: f }], { probeFields: async (s: Send) => (s === f ? code : []) as any });
+    expect((await fillTotp(args, t.d)).filled).toBe(filled);
+  }
+});
+
+test("boxes the page itself leaves unclear are refused, not passed on to a frame; a search box is not one", async () => {
+  const f = frameSend();
+  const on = (top: any[]) => deps([{ send: f }], {
+    probeFields: async (s: Send) => (s === f ? [box({ name: "username", autocomplete: "one-time-code" })] : top) as any,
+  }).d;
+  const two = [box({ name: "first" }), box({ sel: "#c", name: "second" })];
+  expect(await fillCredential({ ...args, field: "username" }, on(two))).toEqual({ filled: false, reason: "no_username_field" });
+  expect(await fillTotp(args, on(two))).toEqual({ filled: false, reason: "no_otp_field" });
+  const search = [box({ name: "search" }), box({ sel: "#c", name: "promo" })];
+  expect(await fillCredential({ ...args, field: "username" }, on(search))).toMatchObject({ filled: true, inFrame: true });
+  expect(await fillTotp(args, on(search))).toMatchObject({ filled: true, inFrame: true });
+});
+
+test("only the sign-in tools draw a hidden page's form; the code and secret tools never did", async () => {
+  let drawn = 0;
+  const { d } = deps([], { drawHiddenForm: async () => { drawn++; return undefined; } });
+  await fillTotp(args, d);
+  await fillSecret({ tabId: "T", name: "pin" }, d);
+  expect(drawn).toBe(0);
+  await login(args, d);
+  await fillCredential({ ...args, field: "username" }, d);
+  await fillCredential({ ...args, field: "password" }, d);
+  expect(drawn).toBe(3);
+});
+
+test("a value that was sent before the fill stopped is named, never shown", async () => {
+  const t = tab(oneFrame(), () => { throw new CdpError("cdp_error", "Execution context was destroyed"); });
+  const { places } = await scanFrames(t.send, noGuard, O);
+  const { d } = deps([{ send: places[0].send, has: true }], { typeIntoField });
+  const r = await login(args, d);
+  expect(r).toMatchObject({ filled: false, reason: "frame_changed", inFrame: true, typed: [], mayHaveTyped: "username" });
+  expect(r.hint).toContain("Look at the page");
+  expect(JSON.stringify(r)).not.toContain(SECRET);
+});
+
+test("the frame changing between the fill and the submit still reports the fill", async () => {
+  const f = frameSend();
+  let typed = 0;
+  const { d } = deps([{ send: f, has: true }], {
+    typeIntoField: async () => { typed++; },
+    scanFrames: async () => ({ places: [{ send: f, guard: async () => { if (typed === 2) throw new GateAbort("frame_changed"); } }], refused: [] }),
+  });
+  expect(await login({ ...args, submit: true }, d)).toMatchObject({ filled: true, inFrame: true, submitted: false, reason: "submit_unconfirmed" });
 });
 
 for (const [err, reason] of [

@@ -1,3 +1,4 @@
+import { originMatches } from "./origin.ts";
 import { resolveTabRef } from "./endpoints.ts";
 
 export class CdpError extends Error { constructor(public code: string, msg?: string) { super(msg ? `${code}: ${msg}` : code); } }
@@ -93,9 +94,17 @@ export async function withConn<T>(wsUrl: string, fn: (send: Send) => Promise<T>)
   ws.onmessage = (ev) => handle(ev.data as string);
   try { return await fn(send); } finally { ws.close(); }
 }
+/**
+ * The tab's origin: the page's address, unless the browser says the document's
+ * real origin is another one (a sandboxed document keeps its address but has an
+ * opaque origin). Then "null", which matches no saved origin.
+ */
 export async function getOrigin(send: Send): Promise<string> {
   const r = await send<{ result: { value?: string } }>("Runtime.evaluate", { expression: "document.location.origin", returnByValue: true });
-  return r.result.value ?? "";
+  const address = r.result.value ?? "";
+  const t = await send<{ frameTree?: { frame?: { securityOrigin?: string } } }>("Page.getFrameTree");
+  const real = t?.frameTree?.frame?.securityOrigin;
+  return typeof real === "string" && originMatches(real, address) ? address : "null";
 }
 
 /**

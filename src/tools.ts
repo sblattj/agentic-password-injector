@@ -11,12 +11,12 @@ import { gmailSource } from "./codes/gmail.ts";
 import { messagesSource } from "./codes/messages.ts";
 import type { CodeSource } from "./codes/types.ts";
 import { tabRefReason } from "./endpoints.ts";
-import { submitFallbackMs, submitLogin } from "./submit.ts";
+import { SUBMIT_HINTS, submitFallbackMs, submitLogin } from "./submit.ts";
 import { GateAbort, PASSTHROUGH_REASONS, fail, gatedOnOrigin, type FillResult, type GateDeps, type Guard } from "./gated.ts";
 import { frontTab } from "./front.ts";
 import { REFUSED_FRAMES_HINT, scanFrames, type FrameScan } from "./frames.ts";
 import { drawHiddenForm, type HiddenFormReport } from "./hiddenForm.ts";
-import { VISIBLE_FN, detectLoginFields, inspectField, typeIntoField, type TypeOptions } from "./inject.ts";
+import { VISIBLE_FN, detectLoginFields, inspectField, typeIntoField, type MaybeTyped, type TypeOptions } from "./inject.ts";
 import { SECRET_FORMATS, isSecretFormat, shape, type SecretFormat } from "./secret.ts";
 import { totpCode } from "./totp.ts";
 import { resolveCredential, type Resolved } from "./vault/index.ts";
@@ -54,7 +54,7 @@ export interface Deps {
   typeIntoField: (send: Send, selector: string, value: string, guard?: Guard, opts?: TypeOptions) => Promise<void>;
   probeFields: (send: Send, attr: string, token: string, opts?: ProbeOptions) => Promise<FieldInfo[]>;
   /** The resolved field's type and visibility. Never its value. */
-  inspectField: (send: Send, selector: string) => Promise<{ type: string; visible: boolean } | null>;
+  inspectField: (send: Send, selector: string) => Promise<{ type: string; visible: boolean; textBox?: boolean } | null>;
   totpCode: (seed: string) => string;
   keychainHasTotp: (name: string) => boolean;
   keychainTotpSeed: (name: string) => string | null;
@@ -497,6 +497,21 @@ export function chooseUsernameField(f: FieldInfo[]): string | null {
   return boxes.length === 1 ? boxes[0].sel : null;
 }
 
+/** Two or more boxes that could be the one asked for, and no way to tell. Search and promo boxes do not count. */
+const unclear = (f: FieldInfo[]): typeof UNCLEAR | null =>
+  f.filter((x) => (USERNAME_TYPES.has(x.type) || x.type === "number") && !NOT_USER_RE.test(text(x)) && !NOT_USER_NAMES.has(x.name.toLowerCase())).length > 1 ? UNCLEAR : null;
+
+/**
+ * A chooser without its last resort (a lone or a focused box): two blank boxes
+ * are added, so only one that is labelled for the job can win. For frames, where
+ * a chat or comment box is as likely as a sign-in form.
+ */
+function chooseLabelled(f: FieldInfo[], choose: (f: FieldInfo[]) => string | null): string | null {
+  const blank = (i: number): FieldInfo => ({ sel: `blank-${i}`, type: "text", name: "", id: "", placeholder: "", label: "", autocomplete: "", focused: false });
+  const s = choose([...f.map((x) => ({ ...x, focused: false })), blank(0), blank(1)]);
+  return s && f.some((x) => x.sel === s) ? s : null;
+}
+
 /**
  * Which field a NAMED SECRET may be auto-detected into. Sole candidate, or
  * refuse.
@@ -540,19 +555,27 @@ export async function fillCredential(args: unknown, d: Deps = REAL_DEPS): Promis
     // show a username box with no password field on the page yet — demanding a
     // password field here would break the exact case per-field filling exists for.
     if (field === "username") {
-      const at = await findField(send, guard, bound, d, async (send) => {
+      const at = await findField(send, guard, bound, d, async (send, inFrame) => {
         const fields = await d.detectLoginFields(send);
         // detectLoginFields anchors on the password input, so it yields nothing at
         // all on an identifier-first page; probe for the username box directly.
         let s = fields.user ?? null;
-        if (!s) s = chooseUsernameField(await d.probeFields(send, USER_ATTR, nextToken("user")));
+        const pick = async (opts?: ProbeOptions) => {
+          const f = await (opts ? d.probeFields(send, USER_ATTR, nextToken("user"), opts) : d.probeFields(send, USER_ATTR, nextToken("user")));
+          if (inFrame) return chooseLabelled(f, chooseUsernameField);
+          const c = chooseUsernameField(f);
+          if (!c && unclear(f)) boxesUnclear = true;
+          return c;
+        };
+        let boxesUnclear = false;
+        if (!s) s = await pick();
         // Issue #14: a username-first page whose only box lives in an OPEN shadow
         // root (a design-system `<x-input>`). Light DOM first, as before; only when
         // it yields no answer does the probe cross open roots, with the same
         // chooser, so a lone unlabelled box still needs to be the sole candidate.
-        if (!s) s = chooseUsernameField(await d.probeFields(send, USER_ATTR, nextToken("user"), { deep: true }));
-        return s;
-      });
+        if (!s) s = await pick({ deep: true });
+        return s ?? (boxesUnclear ? UNCLEAR : null);
+      }, { drawHidden: true });
       if (!at.found) return notFound("no_username_field", at);
       const sel = at.found;
       return typeInto(at, async (type) => {
@@ -561,7 +584,7 @@ export async function fillCredential(args: unknown, d: Deps = REAL_DEPS): Promis
       });
     }
 
-    const at = await findField(send, guard, bound, d, (send) => detectPasswordForm(send, d));
+    const at = await findField(send, guard, bound, d, (send) => detectPasswordForm(send, d), { drawHidden: true });
     if (at.found?.ambiguous) return fail("ambiguous_password_field");
     const pass = at.found?.pass;
     if (!pass) return notFound("no_password_field", at);
@@ -597,15 +620,22 @@ async function findOnHiddenPage<T>(send: Send, d: Deps, find: () => Promise<T | 
 /** A found field and where it is: the tab's own `send`/`guard`, or a frame's. */
 interface Found<T> { found: T | null; send: Send; guard: Guard; inFrame: boolean; reason?: string; hint?: string; refusedFrames?: string[] }
 
+/** The page itself has boxes, and nothing says which one: a refusal, as always. A frame is not the way out of it. */
+const UNCLEAR = Symbol("unclear");
+
 /**
  * Look in the top document first, exactly as before frames were searched. Only
  * when it has no answer, look in each frame of the page's own origin
  * (src/frames.ts). Two frames that both answer is a refusal, not a guess.
  */
-async function findField<T>(send: Send, guard: Guard, bound: string, d: Deps, find: (send: Send) => Promise<T | null>): Promise<Found<T>> {
+async function findField<T>(
+  send: Send, guard: Guard, bound: string, d: Deps, find: (send: Send, inFrame: boolean) => Promise<T | null | typeof UNCLEAR>,
+  opts: { drawHidden?: boolean } = {},
+): Promise<Found<T>> {
   let refused: string[] = [];
   const look = async (): Promise<Found<T> | null> => {
-    const top = await find(send);
+    const top = await find(send, false);
+    if (top === UNCLEAR) return { found: null, send, guard, inFrame: false };
     if (top !== null) return { found: top, send, guard, inFrame: false };
     if (!d.scanFrames) return null;
     const scan = await d.scanFrames(send, guard, bound);
@@ -613,15 +643,15 @@ async function findField<T>(send: Send, guard: Guard, bound: string, d: Deps, fi
     if (scan.tooMany) return { found: null, send, guard, inFrame: true, reason: "too_many_frames" };
     const hits: Found<T>[] = [];
     for (const p of scan.places) {
-      let v: T | null;
+      let v: T | null | typeof UNCLEAR;
       // A frame that changed while it was read could be a second match: refuse, do not skip it.
-      try { v = await find(p.send); }
+      try { v = await find(p.send, true); }
       catch { return { found: null, send, guard, inFrame: true, reason: "frame_changed" }; }
-      if (v !== null) hits.push({ found: v, send: p.send, guard: p.guard, inFrame: true });
+      if (v !== null && v !== UNCLEAR) hits.push({ found: v, send: p.send, guard: p.guard, inFrame: true });
     }
     return hits.length > 1 ? { found: null, send, guard, inFrame: true, reason: "ambiguous_frame" } : hits[0] ?? null;
   };
-  const { found, hint } = await findOnHiddenPage(send, d, look);
+  const { found, hint } = opts.drawHidden ? await findOnHiddenPage(send, d, look) : { found: await look(), hint: undefined };
   if (found) return found;
   const why = refused.length ? { refusedFrames: refused, hint: hint ? `${hint} ${REFUSED_FRAMES_HINT}` : REFUSED_FRAMES_HINT } : { hint };
   return { found: null, send, guard, inFrame: false, ...why };
@@ -633,6 +663,8 @@ function notFound(reason: string, at: Found<unknown>): FillResult {
 }
 
 type TypedField = NonNullable<FillResult["typed"]>[number];
+const MAY_HAVE_TYPED_HINT =
+  "The value named in mayHaveTyped was sent before the fill stopped, so the page may have taken it. Look at the page before trying again.";
 type TypeStep = (field: TypedField, put: (send: Send, guard: Guard) => Promise<void>) => Promise<void>;
 
 /**
@@ -642,13 +674,13 @@ type TypeStep = (field: TypedField, put: (send: Send, guard: Guard) => Promise<v
  */
 async function typeInto(at: Found<unknown>, run: (type: TypeStep) => Promise<FillResult>): Promise<FillResult> {
   const typed: TypedField[] = [];
-  let typing = false;
+  let typing = null as TypedField | null;
   try {
     const r = await run(async (field, put) => {
-      typing = true;
+      typing = field;
       await at.guard();
       await put(at.send, at.guard);
-      typing = false;
+      typing = null;
       typed.push(field);
     });
     return at.inFrame && r.filled ? { ...r, inFrame: true } : r;
@@ -656,8 +688,9 @@ async function typeInto(at: Found<unknown>, run: (type: TypeStep) => Promise<Fil
     if (!at.inFrame || !typing) throw e;
     const code = e instanceof GateAbort ? e.reason : (e as CdpError)?.code;
     // A dead execution context or element: the frame's document is gone.
+    const sent = (e as MaybeTyped)?.maybeTyped === true;
     const reason = code === "cdp_error" ? "frame_changed" : code && PASSTHROUGH_REASONS.has(code) ? code : "tab_unavailable";
-    return { ...fail(reason), inFrame: true, typed };
+    return { ...fail(reason), inFrame: true, typed, ...(sent ? { mayHaveTyped: typing, hint: MAY_HAVE_TYPED_HINT } : {}) };
   }
 }
 
@@ -665,7 +698,7 @@ async function typeInto(at: Found<unknown>, run: (type: TypeStep) => Promise<Fil
 const bySelector = (d: Deps, tab: Send, selector: string) => async (send: Send): Promise<string | null> => {
   if (!d.scanFrames) return selector;
   const info = await d.inspectField(send, selector);
-  return info && (send === tab || info.visible) ? selector : null;
+  return info && (send === tab || (info.visible && info.textBox !== false)) ? selector : null;
 };
 
 /** Detection for the password paths: a miss is null, an ambiguity is an answer (it must refuse, not retry). */
@@ -682,7 +715,7 @@ export async function login(args: unknown, d: Deps = REAL_DEPS): Promise<FillRes
   const submit = Boolean((args as { submit?: unknown } | null)?.submit);
   const events = Boolean((args as { events?: unknown } | null)?.events);
   return gated(d, (args ?? {}) as any, async (send, cred, guard, bound) => {
-    const at = await findField(send, guard, bound, d, (send) => detectPasswordForm(send, d));
+    const at = await findField(send, guard, bound, d, (send) => detectPasswordForm(send, d), { drawHidden: true });
     if (at.found?.ambiguous) return fail("ambiguous_password_field");
     const { user, pass } = at.found ?? {};
     if (!pass) return notFound("no_password_field", at);
@@ -709,8 +742,14 @@ export async function login(args: unknown, d: Deps = REAL_DEPS): Promise<FillRes
       // attacker document (no secret at risk, but the human authorised a submit
       // on THEIR bank, not a click on whatever replaced it). Guard, then click.
       // What counts as submitted, and when a second step may run: src/submit.ts.
-      await at.guard();
-      return { ...done, ...(await submitLogin(at.send, at.guard, d.sleep ?? realSleep, submitFallbackMs(), pass)) };
+      try {
+        await at.guard();
+        return { ...done, ...(await submitLogin(at.send, at.guard, d.sleep ?? realSleep, submitFallbackMs(), pass)) };
+      } catch (e) {
+        // In a frame the fill is already reported as done: say so, not `filled:false`.
+        if (!at.inFrame) throw e;
+        return { ...done, submitted: false, reason: "submit_unconfirmed", hint: SUBMIT_HINTS.submit_unconfirmed };
+      }
     }
     return { ...done, submitted: false };
   }, undefined, undefined, { needsPassword: true });
@@ -720,9 +759,13 @@ export async function login(args: unknown, d: Deps = REAL_DEPS): Promise<FillRes
 
 /** The one-time-code box: the caller's selector, else the chooser. A selector nothing matches still fails at the top document, as before. */
 async function findCodeBox(send: Send, guard: Guard, bound: string, d: Deps, selector: string | null): Promise<Found<string>> {
-  if (!selector) return findField(send, guard, bound, d, async (s) => chooseOtpField(await d.probeFields(s, OTP_ATTR, nextToken("otp"))));
+  if (!selector) return findField(send, guard, bound, d, async (s, inFrame) => {
+    const f = await d.probeFields(s, OTP_ATTR, nextToken("otp"));
+    // In a frame only a box that says it takes a code; a lone or focused one is not enough.
+    return inFrame ? chooseLabelled(f, chooseOtpField) : chooseOtpField(f) ?? unclear(f);
+  });
   const at = await findField(send, guard, bound, d, bySelector(d, send, selector));
-  return at.found || at.reason || at.refusedFrames ? at : { ...at, found: selector };
+  return at.found || at.reason ? at : { ...at, found: selector };
 }
 
 export async function fillTotp(args: unknown, d: Deps = REAL_DEPS): Promise<FillResult> {

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createDispatcher, getLoaderId, parseTargets } from "../src/cdp.ts";
+import { createDispatcher, getLoaderId, getOrigin, parseTargets } from "../src/cdp.ts";
 import type { Send } from "../src/cdp.ts";
 
 test("parseTargets finds a page by id", () => {
@@ -116,4 +116,14 @@ test("events reach listeners until they unsubscribe, and never settle a command"
   off();
   d.handle(JSON.stringify({ method: "Network.requestWillBeSent", params: {} }));
   expect(seen).toEqual(["Network.requestWillBeSent:Fetch", "Page.loadEventFired:"]);
+});
+
+test("getOrigin: the address counts only when the browser says the document really has that origin", async () => {
+  const at = (address: string, securityOrigin?: string) => getOrigin((async (m: string) =>
+    m === "Runtime.evaluate" ? { result: { value: address } } : { frameTree: { frame: { securityOrigin } } }) as unknown as Send);
+  expect(await at("https://example.test", "https://example.test")).toBe("https://example.test");
+  expect(await at("http://localhost:8080", "http://localhost:8080")).toBe("http://localhost:8080");
+  expect(await at("https://example.test", "://")).toBe("null");
+  expect(await at("https://example.test", "https://other.test")).toBe("null");
+  expect(await at("https://example.test")).toBe("null");
 });

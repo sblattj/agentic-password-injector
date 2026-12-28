@@ -11,10 +11,13 @@
 // frame's `src` or `document.location`: a sandboxed frame has an opaque origin
 // while its `location.origin` still reads as the real site. A frame is allowed
 // only when it, and EVERY frame above it, has the origin the fill is bound to
-// and a http(s) address of that origin. So a foreign or opaque frame, anything
-// under one, and about:blank, srcdoc, data: and blob: documents are refused. A
+// and a http(s) address of its own on that origin. So a foreign or opaque frame, anything
+// under one, and about:blank, srcdoc, data: and blob: documents, and ones the page
+// wrote itself, are refused. A
 // frame in another process is not in the tree at all, which refuses it too. An
-// element with a `sandbox` attribute is refused even with allow-same-origin.
+// element with a `sandbox` attribute is refused even with allow-same-origin. A
+// document sandboxed only by its own response header, with allow-same-origin,
+// keeps the real origin and is not told apart.
 //
 // WHEN. The tab's guard and the frame's own (`guard` below: same frame, same
 // origin and same `loaderId`, all the way up) run right before every insert,
@@ -41,6 +44,8 @@ export interface FrameRef { frameId: string; path: { id: string; loaderId: strin
 /** More same-origin frames than this and "only one matches" is not worth proving. */
 export const MAX_FRAMES = 40;
 
+const noHash = (u: string | undefined) => (u ?? "").split("#")[0];
+
 function ownOrigin(n: FrameNode, origin: string): boolean {
   const f = n.frame;
   if (!f?.id || !f.loaderId || !f.securityOrigin || !originMatches(f.securityOrigin, origin)) return false;
@@ -53,13 +58,17 @@ function ownOrigin(n: FrameNode, origin: string): boolean {
 /** The frames under `tree` a value bound to `origin` may be typed into. Pure; the top document itself is not one. */
 export function allowedFrames(tree: FrameNode | undefined, origin: string): FrameRef[] {
   const out: FrameRef[] = [];
-  const walk = (n: FrameNode, above: FrameRef["path"]) => {
+  const walk = (n: FrameNode, above: FrameRef["path"], urls: string[]) => {
     if (!ownOrigin(n, origin)) return; // and nothing under it either
+    // A document written by a page above it carries that page's address. No
+    // loaded frame can: browsers do not load a page inside itself.
+    const url = noHash(n.frame.url);
+    if (urls.includes(url)) return;
     const path = [...above, { id: n.frame.id, loaderId: n.frame.loaderId! }];
     if (above.length) out.push({ frameId: n.frame.id, path });
-    for (const c of n.childFrames ?? []) walk(c, path);
+    for (const c of n.childFrames ?? []) walk(c, path, [...urls, url]);
   };
-  if (tree) walk(tree, []);
+  if (tree) walk(tree, [], []);
   return out;
 }
 
@@ -80,7 +89,7 @@ const REFUSED_EXPR =
   `const b=e.getBoundingClientRect();if(b.width<20||b.height<10)continue;` +
   `if(e.hasAttribute('sandbox')){out.push('sandboxed');continue}` +
   `let d=null;try{d=e.contentDocument}catch(_){}` +
-  `if(!d)out.push('other_origin');else if(!/^https?:/.test(d.URL))out.push('no_own_address')}};` +
+  `if(!d)out.push('other_origin');else if(!/^https?:/.test(d.URL)||d.URL.split('#')[0]===document.URL.split('#')[0])out.push('no_own_address')}};` +
   `try{walk(document)}catch(_){}return [...new Set(out)]})()`;
 
 const REFUSED_WORDS = new Set<string>(["other_origin", "sandboxed", "no_own_address"]);
@@ -149,4 +158,4 @@ export async function scanFrames(send: Send, guard: Guard, bound: string): Promi
 
 export const REFUSED_FRAMES_HINT =
   "The page shows a frame that is never searched or filled (see refusedFrames): other_origin = another site's or an " +
-  "opaque origin, sandboxed = a sandboxed frame, no_own_address = about:blank, srcdoc or blob. A form in it has to be filled by a person.";
+  "opaque origin, sandboxed = a sandboxed frame, no_own_address = about:blank, srcdoc, blob or written by the page. A form in it has to be filled by a person.";

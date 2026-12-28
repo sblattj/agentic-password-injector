@@ -171,13 +171,36 @@ export function submitPointExpr(token: string): string {
     `let t=document.elementFromPoint(x,y);const hit=(e)=>!!e&&(e===b||b.contains(e));let ok=hit(t);` +
     `while(!ok&&t&&t.shadowRoot){const u=t.shadowRoot.elementFromPoint(x,y);if(!u||u===t)break;t=u;ok=hit(t)}` +
     `if(!ok)return null;` +
-    // In a frame: the mouse works in the top viewport, so add each frame's place
-    // in its parent. Null when something covers the frame there, or it is out of reach.
-    `let X=x,Y=y;try{for(let w=window;w!==w.top;w=w.parent){const f=w.frameElement,q=f.getBoundingClientRect(),c=w.parent.getComputedStyle(f);` +
-    `const sx=f.offsetWidth?q.width/f.offsetWidth:1,sy=f.offsetHeight?q.height/f.offsetHeight:1;` +
-    `X=q.left+(f.clientLeft+parseFloat(c.paddingLeft)+X)*sx;Y=q.top+(f.clientTop+parseFloat(c.paddingTop)+Y)*sy;` +
-    `if(f.getRootNode().elementFromPoint(X,Y)!==f)return null}}catch(_){return null}` +
-    `return {x:X,y:Y}})()`;
+    `return {x,y}})()`;
+}
+
+/**
+ * The same for a button inside a frame. The mouse works in the tab's viewport,
+ * so the browser is asked where the button is drawn (every frame's place and
+ * transform included) and then what is drawn there. Null unless that is the
+ * button or something in it: covered, scrolled out of reach, or not provable.
+ */
+interface DrawnNode { backendNodeId: number; children?: DrawnNode[]; shadowRoots?: DrawnNode[]; pseudoElements?: DrawnNode[] }
+
+async function framePoint(send: Send, token: string): Promise<{ x: number; y: number } | null> {
+  try {
+    const o = await send<{ result?: { objectId?: string } }>("Runtime.evaluate", {
+      expression: `(()=>{${DEEP_FIND}${buttonOf(token)}if(!b)return null;b.scrollIntoView({block:'center',inline:'center'});return b})()`,
+    });
+    const objectId = o?.result?.objectId;
+    if (!objectId) return null;
+    const q = (await send<{ quads?: number[][] }>("DOM.getContentQuads", { objectId }))?.quads?.[0];
+    const v = (await send<{ cssVisualViewport?: { pageX: number; pageY: number } }>("Page.getLayoutMetrics"))?.cssVisualViewport;
+    if (!q || q.length !== 8 || !v) return null;
+    const x = Math.round((q[0] + q[2] + q[4] + q[6]) / 4), y = Math.round((q[1] + q[3] + q[5] + q[7]) / 4);
+    await send("DOM.getDocument", { depth: 0 });
+    // This one takes page coordinates, not viewport ones.
+    const hit = await send<{ backendNodeId?: number }>("DOM.getNodeForLocation", { x: Math.round(x + v.pageX), y: Math.round(y + v.pageY) });
+    const own = await send<{ node?: DrawnNode }>("DOM.describeNode", { objectId, depth: -1, pierce: true });
+    const holds = (n: DrawnNode | undefined): boolean =>
+      !!n && (n.backendNodeId === hit?.backendNodeId || [...(n.children ?? []), ...(n.shadowRoots ?? []), ...(n.pseudoElements ?? [])].some(holds));
+    return hit?.backendNodeId !== undefined && holds(own?.node) ? { x, y } : null;
+  } catch { return null; }
 }
 
 /**
@@ -359,7 +382,9 @@ export async function submitLogin(
     let via: SubmitVia = "click";
 
     // 2. A trusted mouse click at the button's centre (issue #11).
-    const pt = await evalValue<{ x: number; y: number } | null>(send, submitPointExpr(stamp));
+    const pt = send.frameOrigin !== undefined
+      ? await framePoint(send, stamp)
+      : await evalValue<{ x: number; y: number } | null>(send, submitPointExpr(stamp));
     if (pt && Number.isFinite(pt.x) && Number.isFinite(pt.y)) {
       const at = { x: pt.x, y: pt.y, button: "left" as const, clickCount: 1 };
       // A background tab (or a hidden window) drops CDP mouse input unless the

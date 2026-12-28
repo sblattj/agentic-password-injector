@@ -275,6 +275,7 @@ class SEl {
     type?: string; w?: number; h?: number; opacity?: string; visibility?: string; display?: string;
   } = {}) {}
   get type() { return this.p.type ?? "text"; }
+  get tagName() { return this.tag.toUpperCase(); }
   matches(sel: string) { return sel.split(",").includes(this.tag); }
   getBoundingClientRect() { return { width: this.p.w ?? 120, height: this.p.h ?? 24 }; }
   get offsetParent() { return {}; }
@@ -489,7 +490,7 @@ test("inspectField reports type and visibility, piercing to the real input", asy
   const doc = new SRoot([host]);
   const send: Send = (async (_m: string, params: any) =>
     ({ result: { value: new Function("document", "getComputedStyle", `return ${params.expression}`)(doc, sstyle) } })) as Send;
-  expect(await inspectField(send, "#pw")).toEqual({ type: "password", visible: true });
+  expect(await inspectField(send, "#pw")).toEqual({ type: "password", visible: true, textBox: true });
 });
 
 test("inspectField calls an opacity:0 field INVISIBLE — focus alone would not", async () => {
@@ -497,7 +498,20 @@ test("inspectField calls an opacity:0 field INVISIBLE — focus alone would not"
   const doc = new SRoot([el]);
   const send: Send = (async (_m: string, params: any) =>
     ({ result: { value: new Function("document", "getComputedStyle", `return ${params.expression}`)(doc, sstyle) } })) as Send;
-  expect(await inspectField(send, "#ssn")).toEqual({ type: "text", visible: false });
+  expect(await inspectField(send, "#ssn")).toEqual({ type: "text", visible: false, textBox: true });
+});
+
+test("typeIntoField types nothing into an element that is not a text box", async () => {
+  const calls: string[] = [];
+  const send = (async (method: string, params: any) => {
+    calls.push(method);
+    if (method === "Runtime.evaluate") return { result: { objectId: "EL" } };
+    const focus = /scrollIntoView/.test(params.functionDeclaration ?? "");
+    const el = { tagName: "IFRAME", focus() { throw new Error("must not be focused"); } };
+    return { result: { value: focus ? new Function(`return ${params.functionDeclaration}`)().call(el) : true } };
+  }) as Send;
+  await expect(typeIntoField(send, "#x", "v")).rejects.toThrow("not_a_text_field");
+  expect(calls).not.toContain("Input.insertText");
 });
 
 test("inspectField returns null for a miss, and never reads .value", async () => {

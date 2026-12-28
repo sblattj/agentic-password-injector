@@ -52,7 +52,7 @@ beforeAll(() => {
       message(ws, raw) {
         const m = JSON.parse(String(raw));
         const reply = (result: unknown) => { ws.send(JSON.stringify({ id: m.id, result })); };
-        if (m.method === "Page.getFrameTree") return reply({ frameTree: { frame: { loaderId: "LOADER-1" } } });
+        if (m.method === "Page.getFrameTree") return reply({ frameTree: { frame: { loaderId: "LOADER-1", securityOrigin: ORIGIN } } });
         if (m.method === "Input.insertText") { inserted.push(m.params.text); return reply({}); }
         if (m.method === "Runtime.evaluate") {
           if (m.params.expression === "document.location.origin") return reply({ result: { value: ORIGIN } });

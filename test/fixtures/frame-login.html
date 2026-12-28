@@ -4,7 +4,7 @@
 <!--
   One file, several pages, picked by the path and ?case=:
     /page?case=X  the top document: puts the sign-in form in a frame, per case
-    /form?kind=K  the framed form. K: login (default), idfirst, otp, secret, shadow
+    /form?kind=K  the framed form. K: login (default), idfirst, otp, secret, shadow, chat, editable
     /nest?to=URL  a document whose only content is a frame of URL
   Origins: the server listens on two ports; ?other= is the second port (another
   origin on the same site) and b.localhost is another site.
@@ -40,10 +40,12 @@ if (location.pathname === '/form') {
       idfirst: '<input id="u" type="text" name="identifier">',
       otp: '<input id="c" type="text" autocomplete="one-time-code">',
       secret: '<input id="p" type="password">',
+      chat: '<input id="msg" type="text" placeholder="Type a message">',
+      editable: '<div id="c" contenteditable style="width:200px;height:30px"></div>',
     })[kind] + '<button>Sign in</button></form>';
   }
   window.trusted = [];
-  for (const t of ['input', 'change']) document.addEventListener(t, (e) => { if (e.isTrusted) trusted.push(t); });
+  for (const t of ['input', 'change', 'click']) document.addEventListener(t, (e) => { if (e.isTrusted) trusted.push(t); });
   const need = q.get('need'); // "trusted": only a trusted click signs in
   document.querySelector('button').addEventListener('click', (e) => { if (need === 'trusted' && !e.isTrusted) e.preventDefault(); });
   document.querySelector('form').addEventListener('submit', async (e) => {
@@ -52,13 +54,16 @@ if (location.pathname === '/form') {
     await fetch('/login', { method: 'POST', body: JSON.stringify({ u: v('u'), p: v('p') }) });
     location.href = '/done';
   });
+  if (q.get('focus')) document.querySelector('input').focus();
   // What the framed page does to itself or its parent while it is being filled.
   const on = q.get('on');
   if (on) document.addEventListener(q.get('when') || 'input', (e) => {
-    if (!e.isTrusted) return;
+    if (!e.isTrusted || (q.get('field') && e.target.id !== q.get('field'))) return;
     if (on === 'swap') parent.postMessage('swap', '*');
     if (on === 'leave') location.href = q.get('to');
     if (on === 'steal') parent.postMessage('steal', '*');
+    if (on === 'gone') frameElement.remove();
+    if (on === 'empty') e.target.value = '';
   }, { capture: true });
 } else if (location.pathname === '/nest') {
   frame({ src: q.get('to') });
@@ -81,6 +86,13 @@ if (location.pathname === '/form') {
     undersite: () => frame({ src: `${SITE}/nest?to=${encodeURIComponent(`${SELF}/form`)}` }),
     two: () => { frame({ src: '/form' }); frame({ src: '/form' }); },
     clear: () => frame({ src: '/form', style: 'opacity:0' }),
+    // Written by its parent: the document takes the parent's address.
+    written: () => { const d = frame({}).contentDocument; d.open(); d.write(BOXES); d.close(); },
+    rotated: () => frame({ src: `/form?${q.get('form') || ''}`, style: 'transform:rotate(180deg)' }),
+    covered: () => { host.style.position = 'relative'; frame({ src: `/form?${q.get('form') || ''}` }); frame({ src: other, style: 'position:absolute;left:0;top:0;width:600px;height:400px;margin:0' }); },
+    // Two boxes nobody can tell apart, and a frame with one that is no answer either.
+    unclear: () => { host.innerHTML = '<input placeholder="First"><input placeholder="Second">'; frame({ src: '/form?kind=chat' }); },
+    foreignfocus: () => frame({ src: `${PORT}/form?kind=otp&focus=1`, id: 'ad' }),
     // A real form next to a foreign copy of it: only the real one may be filled.
     beside: () => { frame({ src: other }); frame({ src: `/form?${q.get('form') || ''}`, id: 'mine' }); frame({ src: `${SITE}/form` }); },
   };

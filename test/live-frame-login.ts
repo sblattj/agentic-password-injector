@@ -111,6 +111,7 @@ const base = {
   keychainTotpSeed: () => "SEED", totpCode: () => CODE,
   log: () => {},
 } as any;
+process.env.APINJ_FILL_LOG = "off"; // made-up fills do not belong in the real fill log
 
 /** Runs `act` on the page once, right before the CDP command that carries the password. */
 const beforePassword = (act: (send: Send) => Promise<unknown>) => ({
@@ -207,6 +208,7 @@ async function run() {
     ["undersite", "no_password_field", "other_origin"],
     ["two", "ambiguous_frame", undefined],
     ["clear", "no_password_field", undefined],
+    ["written", "no_password_field", "no_own_address"],
   ] as const) {
     const tab = await openTab(page(c));
     const present = (await boxes()).some((b) => b.values.length >= 2);
@@ -215,6 +217,54 @@ async function run() {
       (why === undefined ? r.refusedFrames === undefined : (r.refusedFrames ?? []).join() === why && typeof r.hint === "string");
     check(`refused, ${c}: says why`, refused, JSON.stringify(r));
     check(`refused, ${c}: a form was there and nothing was typed anywhere`, present && !(await holding(PASSWORD)).length && !(await holding(USERNAME)).length, `form=${present}`);
+    await tab.close();
+  }
+
+  // A selector or an unclear page never widens where a value may go.
+  const code = (selector?: string) => (t: any) => fillTotp({ ...args(t), ...(selector ? { selector } : {}) }, base);
+  const allowed = { ...base, resolveSecret: async () => ({ origin: ORIGIN, flags: { sel: "allow", kind: "text" }, getSecret: () => PASSWORD }) };
+  for (const [name, c, go, reason, form] of [
+    ["fill_totp, a selector naming a foreign frame", "foreignfocus", code("#ad"), "not_a_text_field"],
+    ["fill_secret, a selector naming a foreign frame", "foreignfocus", (t: any) => fillSecret({ tabId: t.id, name: "pin", selector: "#ad" }, allowed), "not_a_text_field"],
+    ["fill_totp, a selector that matches nothing", "port", code("#nope"), "tab_unavailable"],
+    ["fill_totp, a selector naming editable text in a frame", "same", code("#c"), "tab_unavailable", "kind=editable"],
+    ["fill_totp, unclear boxes in the page, a chat box in a frame", "unclear", code(), "no_otp_field"],
+    ["fill_credential username, unclear boxes in the page, a chat box in a frame", "unclear", (t: any) => fillCredential({ ...args(t), field: "username" }, base), "no_username_field"],
+  ] as [string, string, (t: any) => Promise<any>, string, string?][]) {
+    const tab = await openTab(page(c, form ? { form } : {}));
+    const r = await go(tab);
+    check(`refused, ${name}: says why`, r.filled === false && r.reason === reason, JSON.stringify(r));
+    const at = [...await holding(CODE), ...await holding(PASSWORD), ...await holding(USERNAME)];
+    const text = await tab.send("Runtime.evaluate", { returnByValue: true, expression: "(()=>{try{return document.querySelector('iframe').contentDocument.body.innerText}catch(_){return ''}})()" }) as any;
+    check(`refused, ${name}: typed nowhere`, !at.length && !String(text?.result?.value).includes(CODE), at.join());
+    await tab.close();
+  }
+  {
+    const tab = await openTab(`${ORIGIN}/form?csp=1`);
+    const r: any = await login(args(tab), base);
+    check("refused, the tab itself is a sandboxed page at the right address", r.filled === false && r.reason === "origin_mismatch" && !(await holding(PASSWORD)).length && !(await holding(USERNAME)).length, JSON.stringify(r));
+    await tab.close();
+  }
+
+  // ── The trusted click ──────────────────────────────────────────────────────
+  for (const [c, via] of [["rotated", "trustedClick"], ["covered", undefined]] as const) {
+    const tab = await openTab(page(c, { form: "need=trusted" }));
+    posts.length = 0;
+    const r: any = await login({ ...args(tab), submit: true }, base);
+    if (via) check(`login submit, ${c} frame: the trusted click lands on the button`, r.submitted === true && r.submitVia === via && posts.length === 1, JSON.stringify(r));
+    else check(`login submit, ${c} frame: no trusted click on what covers it`, r.filled === true && r.submitVia !== "trustedClick" && !(await boxes()).some((b) => !b.url.startsWith(ORIGIN) && b.trusted.includes("click")), JSON.stringify(r));
+    await tab.close();
+  }
+
+  // ── The value went out, then the frame went away ───────────────────────────
+  for (const [name, form, submit, want] of [
+    ["frame removes itself as the password lands", "on=gone&field=p", false, { filled: false, reason: "frame_changed", typed: ["username"], mayHaveTyped: "password" }],
+    ["page takes the password and empties the box", "on=empty&field=p", false, { filled: false, reason: "input_dropped", typed: ["username"], mayHaveTyped: "password" }],
+    ["frame signs itself in as the password lands, submit asked", `on=leave&field=p&to=${encodeURIComponent("/done")}`, true, { filled: true, submitted: false, reason: "submit_unconfirmed" }],
+  ] as [string, string, boolean, Record<string, unknown>][]) {
+    const tab = await openTab(page("same", { form }));
+    const r: any = await login({ ...args(tab), submit }, base);
+    check(`${name}: the result says the password may be out`, Object.entries(want).every(([k, v]) => JSON.stringify(r[k]) === JSON.stringify(v)) && typeof r.hint === "string", JSON.stringify(r));
     await tab.close();
   }
 

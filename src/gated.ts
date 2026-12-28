@@ -38,6 +38,8 @@ export type FillResult = {
   inFrame?: true;
   /** A fill inside a frame that stopped part way: which fields already hold their value. Names only. */
   typed?: ("username" | "password" | "code" | "secret")[];
+  /** Inside a frame: the field whose value was sent before the fill stopped, so it may be in the page. A name only. */
+  mayHaveTyped?: "username" | "password" | "code" | "secret";
   /** No field was found, and the page shows frames that are never searched. Fixed words (src/frames.ts). */
   refusedFrames?: string[];
   /** Issue #26: the input landed only after the tab was brought to the front; the previous front tab was given back. */
@@ -64,7 +66,7 @@ export type Guard = () => Promise<void>;
 // Reason codes raised as exceptions from inside `run` that must survive the outer
 // catch verbatim instead of collapsing to `tab_unavailable` — the user needs to
 // see WHY nothing was typed.
-export const PASSTHROUGH_REASONS = new Set(["focus_lost", "input_dropped", "navigated_during_consent", "request_cancelled", "frame_changed"]);
+export const PASSTHROUGH_REASONS = new Set(["focus_lost", "input_dropped", "navigated_during_consent", "request_cancelled", "frame_changed", "not_a_text_field"]);
 
 /**
  * A consent callback answers with an outcome, or a plain boolean (auto-approve

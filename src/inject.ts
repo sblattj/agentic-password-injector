@@ -163,7 +163,8 @@ export const FRAME_INSERT =
  * verification below must stay the LAST thing before the keystroke.
  */
 const FOCUS_AND_CLEAR =
-  "function(){this.scrollIntoView({block:'center'});this.focus&&this.focus();" +
+  // An element that shows another document is no text box: its focus belongs to that document.
+  "function(){if(/^(IFRAME|FRAME|OBJECT|EMBED)$/.test(String(this.tagName||'').toUpperCase()))return 'not_text';this.scrollIntoView({block:'center'});this.focus&&this.focus();" +
   "try{const p=(typeof HTMLTextAreaElement!=='undefined'&&this instanceof HTMLTextAreaElement)" +
   "?HTMLTextAreaElement:HTMLInputElement;" +
   "const s=Object.getOwnPropertyDescriptor(p.prototype,'value').set;s.call(this,'');" +
@@ -211,11 +212,12 @@ const POST_INSERT_EVENTS =
 export async function inspectField(
   send: Send,
   selector: string,
-): Promise<{ type: string; visible: boolean } | null> {
+): Promise<{ type: string; visible: boolean; textBox?: boolean } | null> {
   const expr =
     `(()=>{const e=${PIERCE_FN}(${JSON.stringify(selector)});if(!e)return null;` +
-    `return{type:String(e.type||'text').toLowerCase(),visible:${VISIBLE_FN}(e)}})()`;
-  const r = await send<{ result: { value?: { type: string; visible: boolean } | null } }>(
+    `return{type:String(e.type||'text').toLowerCase(),visible:${VISIBLE_FN}(e),` +
+    `textBox:/^(INPUT|TEXTAREA)$/.test(String(e.tagName||'').toUpperCase())}})()`;
+  const r = await send<{ result: { value?: { type: string; visible: boolean; textBox?: boolean } | null } }>(
     "Runtime.evaluate",
     { expression: expr, returnByValue: true },
   );
@@ -284,6 +286,9 @@ export const MARK_FIELD = `function(kind){var r={host:'',pw:false,before:'',afte
   `if(kind==='code')return r;var l=a.trim().toLowerCase();if(l==='off'||l==='new-password'||l==='one-time-code')return r;` +
   `this.setAttribute('autocomplete','off');r.after='off'}catch(_){}return r}`;
 
+/** On an error from `typeIntoField`: the value had already been sent, so it may be in the page. */
+export type MaybeTyped = Error & { maybeTyped?: boolean };
+
 interface FillTrace { host: string; pw: boolean; before: string; after: string; inserted: boolean; landed: boolean }
 
 export async function typeIntoField(
@@ -303,6 +308,9 @@ export async function typeIntoField(
     quieted = await quieter.apply();
     await typeIntoFieldInner(send, selector, value, guard, opts, trace);
     quieted = Math.max(quieted, await quieter.apply());
+  } catch (e) {
+    if (trace.inserted && e instanceof Error) (e as MaybeTyped).maybeTyped = true;
+    throw e;
   } finally {
     quieter.close();
     // One row per dispatched insert, landed or not; nothing typed = no row.
@@ -345,11 +353,12 @@ async function typeIntoFieldInner(
       trace.after = typeof v.after === "string" ? v.after : "";
     } catch { /* a hint and a log field; never a reason not to fill */ }
   }
-  await send("Runtime.callFunctionOn", {
+  const cleared = await send<{ result?: { value?: unknown } }>("Runtime.callFunctionOn", {
     objectId,
     functionDeclaration: FOCUS_AND_CLEAR,
     returnByValue: true,
   });
+  if (cleared?.result?.value === "not_text") throw new CdpError("not_a_text_field", `${selector} is not a text box`);
   const ok = await send<{ result: { value?: boolean } }>("Runtime.callFunctionOn", {
     objectId,
     functionDeclaration: FOCUS_CHECK,
@@ -369,14 +378,12 @@ async function typeIntoFieldInner(
       functionDeclaration: FRAME_INSERT,
       arguments: [{ value }, { value: send.frameOrigin }],
       returnByValue: true,
-    }).catch((e) => {
-      // The frame's document is gone, so the step never ran: nothing was typed.
-      if ((e as CdpError)?.code === "cdp_error") trace.inserted = false;
-      throw e;
     });
+    // A throw above leaves `inserted` set: the document went away around the
+    // insert, and nobody can say on which side of it.
     const s = r?.result?.value;
     if (s !== "ok" && s !== "empty") {
-      trace.inserted = false;
+      if (s === "focus" || s === "frame") trace.inserted = false; // its own word for "not typed"
       if (s === "focus") throw new CdpError("focus_lost", `focus did not stay on ${selector}`);
       throw new CdpError("frame_changed", "the frame is not the one that was checked");
     }
