@@ -61,7 +61,6 @@ if (location.pathname === '/form') {
     if (!e.isTrusted || (q.get('field') && e.target.id !== q.get('field'))) return;
     if (on === 'swap') parent.postMessage('swap', '*');
     if (on === 'leave') location.href = q.get('to');
-    if (on === 'steal') parent.postMessage('steal', '*');
     if (on === 'gone') frameElement.remove();
     if (on === 'empty') e.target.value = '';
   }, { capture: true });
@@ -92,7 +91,15 @@ if (location.pathname === '/form') {
     covered: () => { host.style.position = 'relative'; frame({ src: `/form?${q.get('form') || ''}` }); frame({ src: other, style: 'position:absolute;left:0;top:0;width:600px;height:400px;margin:0' }); },
     // Two boxes nobody can tell apart, and a frame with one that is no answer either.
     unclear: () => { host.innerHTML = '<input placeholder="First"><input placeholder="Second">'; frame({ src: '/form?kind=chat' }); },
-    foreignfocus: () => frame({ src: `${PORT}/form?kind=otp&focus=1`, id: 'ad' }),
+    embed: () => frame({ src: `${PORT}/form?kind=otp&focus=1`, id: 'ad' }),
+    // A form in the top document next to other boxes, and a page with its own way of taking text.
+    top: () => {
+      host.innerHTML = `<form>${BOXES}</form><input type="search" id="other">`;
+      window.trusted = [];
+      document.addEventListener('input', (e) => { if (e.isTrusted) trusted.push('input'); });
+      if (q.get('own')) document.addEventListener('beforeinput', (e) => { e.preventDefault(); e.target.value += e.data; });
+      frame({ src: `${PORT}/form?kind=otp&focus=1`, id: 'ad' });
+    },
     // A real form next to a foreign copy of it: only the real one may be filled.
     beside: () => { frame({ src: other }); frame({ src: `/form?${q.get('form') || ''}`, id: 'mine' }); frame({ src: `${SITE}/form` }); },
   };
@@ -100,7 +107,6 @@ if (location.pathname === '/form') {
   addEventListener('message', (e) => {
     const f = document.getElementById('mine') || host.querySelector('iframe');
     if (e.data === 'swap') { const n = document.createElement('iframe'); n.src = q.get('to') || other; f.replaceWith(n); }
-    if (e.data === 'steal') host.querySelector('iframe').focus();
   });
 }
 </script>

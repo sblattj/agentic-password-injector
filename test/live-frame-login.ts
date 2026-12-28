@@ -193,6 +193,28 @@ async function run() {
     await tab.close();
   }
 
+  // ── The top document ───────────────────────────────────────────────────────
+  for (const own of ["", "1"]) {
+    const tab = await openTab(page("top", { own }));
+    const r: any = await login(args(tab), base);
+    const got = (await boxes()).filter((b) => b.values.includes(PASSWORD));
+    const name = own ? "top form on a page that puts the text in itself" : "top form";
+    check(`login, ${name}: both values, once, only there`, r.filled === true && got.length === 1 && got[0].values.join() === `${USERNAME},${PASSWORD},`, JSON.stringify([r, got.map((b) => b.url)]));
+    if (!own) check(`login, ${name}: the page saw trusted input`, (got[0]?.trusted ?? []).includes("input"));
+    await tab.close();
+  }
+  for (const [name, act] of [
+    ["another box", "document.getElementById('other').focus()"],
+    ["a frame", "document.getElementById('ad').focus()"],
+    ["nothing", "document.activeElement.blur()"],
+  ]) {
+    const tab = await openTab(page("top"));
+    const r: any = await login(args(tab), beforePassword(tabEval(act)));
+    check(`top form, focus on ${name}: refused`, r.filled === false && r.reason === "focus_lost", JSON.stringify(r));
+    check(`top form, focus on ${name}: the password is in no box`, !(await holding(PASSWORD)).length);
+    await tab.close();
+  }
+
   // ── Refused ────────────────────────────────────────────────────────────────
   for (const [c, reason, why] of [
     ["port", "no_password_field", "other_origin"],
@@ -224,8 +246,8 @@ async function run() {
   const code = (selector?: string) => (t: any) => fillTotp({ ...args(t), ...(selector ? { selector } : {}) }, base);
   const allowed = { ...base, resolveSecret: async () => ({ origin: ORIGIN, flags: { sel: "allow", kind: "text" }, getSecret: () => PASSWORD }) };
   for (const [name, c, go, reason, form] of [
-    ["fill_totp, a selector naming a foreign frame", "foreignfocus", code("#ad"), "not_a_text_field"],
-    ["fill_secret, a selector naming a foreign frame", "foreignfocus", (t: any) => fillSecret({ tabId: t.id, name: "pin", selector: "#ad" }, allowed), "not_a_text_field"],
+    ["fill_totp, a selector that is not a text box", "embed", code("#ad"), "not_a_text_field"],
+    ["fill_secret, a selector that is not a text box", "embed", (t: any) => fillSecret({ tabId: t.id, name: "pin", selector: "#ad" }, allowed), "not_a_text_field"],
     ["fill_totp, a selector that matches nothing", "port", code("#nope"), "tab_unavailable"],
     ["fill_totp, a selector naming editable text in a frame", "same", code("#c"), "tab_unavailable", "kind=editable"],
     ["fill_totp, unclear boxes in the page, a chat box in a frame", "unclear", code(), "no_otp_field"],
@@ -286,8 +308,8 @@ async function run() {
     ["navigated to a foreign page", `document.getElementById('mine').src='${OTHER}/form'`, "frame_changed"],
     ["reloaded", `document.getElementById('mine').contentWindow.location.reload()`, "frame_changed"],
     ["made invisible", `document.getElementById('mine').style.opacity=0`, "frame_changed"],
-    ["robbed of focus by a foreign frame", `document.querySelector('iframe').focus()`, "focus_lost"],
-    ["robbed of focus inside the frame", `document.getElementById('mine').contentDocument.getElementById('u').focus()`, "focus_lost"],
+    ["without focus (outside the frame)", `document.querySelector('iframe').focus()`, "focus_lost"],
+    ["without focus (inside the frame)", `document.getElementById('mine').contentDocument.getElementById('u').focus()`, "focus_lost"],
   ] as const) {
     const tab = await openTab(page("beside"));
     const r: any = await login(args(tab), beforePassword(tabEval(act)));

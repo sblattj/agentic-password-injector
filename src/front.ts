@@ -1,8 +1,9 @@
 import { withConn, type Send } from "./cdp.ts";
 import { resolveTabRef } from "./endpoints.ts";
 
-// Issue #26: a background tab drops `Input.insertText` (Vivaldi does even with
-// focus emulation on), so the fill comes back `input_dropped`. `frontTab` brings
+// Issue #26: a background tab can drop the insert (Vivaldi dropped
+// `Input.insertText`, used until 0.20, even with focus emulation on), so the fill
+// comes back `input_dropped`. `frontTab` brings
 // the fill's own tab to the front for one retry and hands back a `restore` that
 // activates the tab that was in front before. It fronts only when it can name
 // that tab, and only a tab that reads hidden; every wait is bounded.

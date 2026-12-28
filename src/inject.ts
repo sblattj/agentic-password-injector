@@ -38,8 +38,7 @@ export { VISIBLE_FN };
  * `document.querySelector` stops at a shadow boundary, so for a field inside an
  * open shadow root it finds only the HOST — a custom element such as
  * `<atlas-input>`, Angular Material, Salesforce Lightning Web Components. Focus
- * then lands on the host, `Input.insertText` goes wherever focus really is, and
- * the tool either refuses or types somewhere unintended. So: try the light DOM,
+ * then lands on the host and the tool can only refuse. So: try the light DOM,
  * then walk open shadow roots breadth-first; and if what we land on is a host
  * rather than a field, descend to the first `input`/`textarea` inside it.
  *
@@ -101,7 +100,7 @@ async function resolveObjectId(send: Send, selector: string): Promise<string> {
 
 /**
  * Returns TRUE only when the resolved element is the one that will receive the
- * next `Input.insertText`, i.e. it IS the deep active element and it can accept
+ * next insert, i.e. it IS the deep active element and it can accept
  * the text. Boolean-only — it never reads `value`, so it is not a reveal path.
  *
  * DEEP `activeElement` (gotcha 3): with an open shadow root,
@@ -139,18 +138,27 @@ export const FRAME_STATE_FN =
   `return focus?'ok':'focus'}catch(_){return 'frame'}})`;
 
 /**
- * Checks and types in one synchronous step, on the resolved element. Returns a
- * status word, never the value: "ok", "empty" (nothing landed), "frame", "focus".
+ * Checks and types in one synchronous step, on the resolved element. `origin` is
+ * the frame's bound origin, or null for the top document. Returns a status word,
+ * never the value: "ok", "empty" (nothing landed), "frame", "focus",
+ * the last two with " late" when the page had already been told the value.
+ *
+ * This can only reach the element it runs on. The browser sends no `beforeinput`
+ * for it, so the step sends one first: a page that filters, or takes the text
+ * over itself, still gets its say. That handler is page code, so the checks run
+ * again after it.
  */
-export const FRAME_INSERT =
-  `function(value,origin){const s=${FRAME_STATE_FN}(this,origin);if(s!=='ok')return s;` +
-  `this.ownerDocument.execCommand('insertText',false,value);` +
+export const CHECKED_INSERT =
+  `function(value,origin){const state=()=>origin===null?((${FOCUS_CHECK}).call(this)?'ok':'focus'):${FRAME_STATE_FN}(this,origin);` +
+  `let s=state();if(s!=='ok')return s;` +
+  `const go=this.dispatchEvent(new InputEvent('beforeinput',{bubbles:true,cancelable:true,composed:true,inputType:'insertText',data:value}));` +
+  `if(go){s=state();if(s!=='ok')return s+' late';this.ownerDocument.execCommand('insertText',false,value)}` +
   `return value.length>0&&!(typeof this.value==='string'&&this.value.length>0)?'empty':'ok'}`;
 
 /**
  * Scroll into view, focus, and EMPTY the field, in one round-trip.
  *
- * Clearing matters because `Input.insertText` inserts at the caret rather than
+ * Clearing matters because the insert goes in at the caret rather than
  * replacing: a box that already holds text gets the secret CONCATENATED onto it,
  * and the tool reports `filled:true` over a value the site will reject — or, on
  * a segmented input being re-filled, over a value that is silently wrong. It is
@@ -173,7 +181,7 @@ const FOCUS_AND_CLEAR =
 /**
  * Post-insert synthetic events, dispatched only when the caller asks for them.
  *
- * `Input.insertText` fires native `beforeinput` and `input` but NO keyboard
+ * The insert fires `beforeinput` and a native `input` but NO keyboard
  * events. A validation widget wired to `keyup` — plain jQuery/vanilla, still
  * everywhere — therefore never re-evaluates, and sits at "criteria not met"
  * against a DOM value that is perfectly correct. Observed on a server-rendered
@@ -238,17 +246,10 @@ const NO_GUARD: PreInsertGuard = async () => {};
 /**
  * Type `value` into the element `selector` resolves to.
  *
- * SECURITY (I4): `Input.insertText` is dispatched at the PAGE, not at an
- * objectId — it lands wherever focus currently is. `.focus()` can silently fail
- * (readonly/disabled/unfocusable) or be undone by an `onfocus`/`focusin` handler
- * or an async focus-steal firing between the two CDP round-trips. Without a
- * check, the password or the live OTP goes into a DIFFERENT input — potentially a
- * visible `text` box that renders it on screen and into the next snapshot the
- * model takes — while the tool returns `{filled:true}`.
- *
- * So focus, then VERIFY in a separate round-trip immediately before inserting.
- * The separate round-trip is deliberate: a check bundled into the focus call
- * cannot observe a steal that happens after that call returns. Failure throws
+ * SECURITY (I4): the value may only go into this element. `.focus()` can silently
+ * fail (readonly/disabled/unfocusable) or be undone by a page handler, so focus,
+ * then VERIFY in a separate round-trip, then check once more in the step that
+ * types (`CHECKED_INSERT`), which runs on the element itself. Failure throws
  * `focus_lost` and NOTHING is typed.
  *
  * SECURITY (M3): the caller's origin/loaderId guard runs *before* this function,
@@ -258,7 +259,7 @@ const NO_GUARD: PreInsertGuard = async () => {};
  * guard→`resolveObjectId` sub-window is a real gap: a commit landing there leaves
  * a *valid* objectId on the NEW document (the selector stamp is deterministic and
  * pre-placeable by an attacker page), and the insert would land on it. So the
- * guard is re-asserted HERE, as the last thing before `Input.insertText`:
+ * guard is re-asserted HERE, as the last thing before the insert:
  * resolve → focus+clear → verify → **guard** → insert. Any navigation anywhere
  * in the window now aborts with `navigated_during_consent`, having typed nothing.
  */
@@ -371,28 +372,25 @@ async function typeIntoFieldInner(
   // no branch in which the insert below runs on an unverified document.
   await guard();
   trace.inserted = true;
-  if (send.frameOrigin !== undefined) {
-    // In a frame: check and type in one step, tied to the element (src/frames.ts).
-    const r = await send<{ result: { value?: string } }>("Runtime.callFunctionOn", {
-      objectId,
-      functionDeclaration: FRAME_INSERT,
-      arguments: [{ value }, { value: send.frameOrigin }],
-      returnByValue: true,
-    });
-    // A throw above leaves `inserted` set: the document went away around the
-    // insert, and nobody can say on which side of it.
-    const s = r?.result?.value;
-    if (s !== "ok" && s !== "empty") {
-      if (s === "focus" || s === "frame") trace.inserted = false; // its own word for "not typed"
-      if (s === "focus") throw new CdpError("focus_lost", `focus did not stay on ${selector}`);
-      throw new CdpError("frame_changed", "the frame is not the one that was checked");
-    }
-  } else {
-    await send("Input.insertText", { text: value }); // real keystrokes; value never returned
+  // Check and type in one step, tied to the element.
+  const r = await send<{ result: { value?: string } }>("Runtime.callFunctionOn", {
+    objectId,
+    functionDeclaration: CHECKED_INSERT,
+    arguments: [{ value }, { value: send.frameOrigin ?? null }],
+    returnByValue: true,
+  });
+  // A throw above leaves `inserted` set: the document went away around the
+  // insert, and nobody can say on which side of it.
+  const s = r?.result?.value;
+  if (s !== "ok" && s !== "empty") {
+    // Late: refused by the second check, after the page's own `beforeinput` saw the value.
+    if (s === "focus" || s === "frame") trace.inserted = false;
+    if (s === "focus" || s === "focus late") throw new CdpError("focus_lost", `focus did not stay on ${selector}`);
+    throw new CdpError(send.frameOrigin !== undefined ? "frame_changed" : "tab_unavailable", "the document is not the one that was checked");
   }
-  // A background tab (document.visibilityState 'hidden', e.g. any non-active tab
-  // of a windowed browser) silently drops Input.insertText: focus checks pass and
-  // the field stays empty. Report that instead of {filled:true}.
+  // An insert can be dropped without a word (a page that cancels it, a browser that
+  // ignores a background tab): the checks pass and the field stays empty. Report
+  // that instead of {filled:true}.
   const landed = await send<{ result: { value?: boolean } }>("Runtime.callFunctionOn", {
     objectId,
     functionDeclaration: LANDED_CHECK,

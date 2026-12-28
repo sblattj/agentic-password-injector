@@ -219,7 +219,7 @@ test("C1: a tab that dies during the dialog aborts rather than typing", async ()
 // ── M3: the guard reaches INSIDE typeIntoField, to the keystroke itself ──────
 //
 // The outer `await guard()` before each `typeIntoField` still leaves three CDP
-// round-trips before `Input.insertText`. `inject.ts` re-asserts the guard as the
+// round-trips before the insert. `inject.ts` re-asserts the guard as the
 // last act before the keystroke; these tests prove the tools actually HAND it
 // that guard — a correct inject.ts wired to `undefined` is the same hole.
 

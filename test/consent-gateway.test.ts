@@ -53,12 +53,12 @@ beforeAll(() => {
         const m = JSON.parse(String(raw));
         const reply = (result: unknown) => { ws.send(JSON.stringify({ id: m.id, result })); };
         if (m.method === "Page.getFrameTree") return reply({ frameTree: { frame: { loaderId: "LOADER-1", securityOrigin: ORIGIN } } });
-        if (m.method === "Input.insertText") { inserted.push(m.params.text); return reply({}); }
         if (m.method === "Runtime.evaluate") {
           if (m.params.expression === "document.location.origin") return reply({ result: { value: ORIGIN } });
           if (m.params.returnByValue === false) return reply({ result: { objectId: "OBJ1" } });
           return reply({ result: { value: { type: "password", visible: true } } });
         }
+        if (String(m.params?.functionDeclaration ?? "").includes("execCommand")) { inserted.push(m.params.arguments[0].value); return reply({ result: { value: "ok" } }); }
         if (m.method === "Runtime.callFunctionOn") return reply({ result: { value: true } });
         return reply({});
       },

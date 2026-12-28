@@ -16,18 +16,19 @@ test("chooseFields returns pass-only when no user field precedes", () => {
   expect(chooseFields([{ sel: "#pw", type: "password", visible: true, idx: 0 }])).toEqual({ pass: "#pw" });
 });
 
-// ── I4: Input.insertText goes wherever FOCUS is, not to the resolved element ──
+// ── I4: the value goes into the resolved element or nowhere ──
 //
-// `Input.insertText` is dispatched at the page. `.focus()` can fail silently
-// (readonly/disabled/unfocusable) or be undone by an onfocus/focusin handler or
-// an async steal between the two CDP round-trips — and the shipped code inserted
-// anyway, returning {filled:true} while the password went into a different, quite
-// possibly VISIBLE, input. These tests drive that steal.
+// `.focus()` can fail silently (readonly/disabled/unfocusable) or be undone by a
+// page handler. These tests drive that.
 
 interface Call { method: string; params: any }
+/** The one step that carries the value: it checks and types on the element itself. */
+const isInsert = (c: Call) => c.method === "Runtime.callFunctionOn" && String(c.params.functionDeclaration).includes("execCommand");
+/** Call names, with that step told apart. */
+const steps = (calls: Call[]) => calls.map((c) => (isInsert(c) ? "insert" : c.method));
 
 /** A stub tab. `focusHolds` decides what the post-focus verification observes. */
-function mkSend(opts: { objectId?: string | null; focusHolds: boolean | (() => boolean); lands?: boolean }) {
+function mkSend(opts: { objectId?: string | null; focusHolds: boolean | (() => boolean); lands?: boolean; insertSays?: string }) {
   const calls: Call[] = [];
   const send: Send = (async (method: string, params: any = {}) => {
     calls.push({ method, params });
@@ -35,6 +36,7 @@ function mkSend(opts: { objectId?: string | null; focusHolds: boolean | (() => b
       return { result: { objectId: opts.objectId === undefined ? "OBJ-1" : opts.objectId } };
     }
     if (method === "Runtime.callFunctionOn") {
+      if (isInsert({ method, params })) return { result: { value: opts.insertSays ?? "ok" } };
       if (String(params.functionDeclaration).includes("this.value.length")) return { result: { value: opts.lands ?? true } };
       const isCheck = String(params.functionDeclaration).includes("document.activeElement");
       if (!isCheck) return { result: { value: undefined } }; // the focus/scroll call
@@ -46,12 +48,12 @@ function mkSend(opts: { objectId?: string | null; focusHolds: boolean | (() => b
   return { send, calls };
 }
 
-const inserted = (calls: Call[]) => calls.filter((c) => c.method === "Input.insertText");
+const inserted = (calls: Call[]) => calls.filter(isInsert);
 
 test("I4: typeIntoField inserts when focus landed on the intended element", async () => {
   const { send, calls } = mkSend({ focusHolds: true });
   await typeIntoField(send, "#pw", SECRET);
-  expect(inserted(calls).map((c) => c.params.text)).toEqual([SECRET]);
+  expect(inserted(calls).map((c) => c.params.arguments[0].value)).toEqual([SECRET]);
 });
 
 test("I4: a page that steals focus between focus and insert gets NOTHING typed", async () => {
@@ -67,11 +69,11 @@ test("I4: the verification happens AFTER the focus call and BEFORE the insert", 
   const { send, calls } = mkSend({ focusHolds: true });
   await typeIntoField(send, "#pw", SECRET);
   const order = calls.map((c) =>
-    c.method === "Runtime.callFunctionOn"
+    isInsert(c) ? "insert" : c.method === "Runtime.callFunctionOn"
       ? (String(c.params.functionDeclaration).includes("this.value.length") ? "landed"
         : String(c.params.functionDeclaration).includes("document.activeElement") ? "verify" : "focus")
       : c.method);
-  expect(order).toEqual(["Runtime.evaluate", "focus", "verify", "Input.insertText", "landed"]);
+  expect(order).toEqual(["Runtime.evaluate", "focus", "verify", "insert", "landed"]);
 });
 
 test("I4: the focus check is boolean-only — it never reads the field's value", async () => {
@@ -126,16 +128,16 @@ test("M3: a navigation after focus-verify but before insert types NOTHING", asyn
   expect(verified).toBe(true);                         // the guard ran after the verify, not before it
 });
 
-test("M3: the guard is the LAST thing before Input.insertText", async () => {
+test("M3: the guard is the LAST thing before the insert", async () => {
   // Ordering is read from what the guard OBSERVES, not from a label: at the
   // moment it runs, resolve+focus+verify must already be on the wire and the
   // insert must not be.
   const { send, calls } = mkSend({ focusHolds: true });
   let atGuard: string[] = [];
-  await typeIntoField(send, "#pw", SECRET, async () => { atGuard = calls.map((c) => c.method); });
+  await typeIntoField(send, "#pw", SECRET, async () => { atGuard = steps(calls); });
   expect(atGuard).toEqual(["Runtime.evaluate", "Runtime.callFunctionOn", "Runtime.callFunctionOn"]);
-  expect(atGuard).not.toContain("Input.insertText");
-  expect(calls.map((c) => c.method)).toEqual([...atGuard, "Input.insertText", "Runtime.callFunctionOn"]);
+  expect(atGuard).not.toContain("insert");
+  expect(steps(calls)).toEqual([...atGuard, "insert", "Runtime.callFunctionOn"]);
 });
 
 test("M3: the guard is consulted exactly once, and a passing guard still fills", async () => {
@@ -145,7 +147,7 @@ test("M3: the guard is consulted exactly once, and a passing guard still fills",
   let n = 0;
   await typeIntoField(send, "#pw", SECRET, async () => { n++; });
   expect(n).toBe(1);
-  expect(inserted(calls).map((c) => c.params.text)).toEqual([SECRET]);
+  expect(inserted(calls).map((c) => c.params.arguments[0].value)).toEqual([SECRET]);
 });
 
 test("M3: focus_lost still wins over the guard — nothing typed, guard never needed", async () => {
@@ -159,7 +161,7 @@ test("M3: focus_lost still wins over the guard — nothing typed, guard never ne
 test("M3: an omitted guard defaults to a no-op — non-gated callers still work", async () => {
   const { send, calls } = mkSend({ focusHolds: true });
   await typeIntoField(send, "#pw", SECRET);
-  expect(inserted(calls).map((c) => c.params.text)).toEqual([SECRET]);
+  expect(inserted(calls).map((c) => c.params.arguments[0].value)).toEqual([SECRET]);
 });
 
 // ── I5: `offsetParent` is not a visibility test ──────────────────────────────
@@ -264,7 +266,7 @@ test("I5: detectLoginFields wires the hardened expression through, not a copy", 
 // `document.querySelector` stops at a shadow boundary, so a field inside an open
 // shadow root resolves to its HOST — a custom element such as <atlas-input>,
 // Angular Material, Salesforce LWC. Focus lands on the host, and
-// `Input.insertText` goes wherever focus really is. The expression under test is
+// nothing can be typed. The expression under test is
 // the shipped one, executed against a shim, not a re-implementation.
 
 import { PIERCE_FN, inspectField } from "../src/inject.ts";
@@ -387,7 +389,7 @@ test("FOCUS: the check walks INTO shadow roots before comparing identity", () =>
 // ── The field is emptied before the insert ───────────────────────────────────
 
 test("CLEAR: the focus round-trip also empties the field, in ONE call", async () => {
-  // Input.insertText inserts at the caret rather than replacing, so a box that
+  // The insert goes in at the caret rather than replacing, so a box that
   // already holds text gets the secret concatenated onto it.
   const { send, calls } = mkSend({ focusHolds: true });
   await typeIntoField(send, "#pw", SECRET);
@@ -399,20 +401,20 @@ test("CLEAR: the focus round-trip also empties the field, in ONE call", async ()
   expect(fn).toContain("getOwnPropertyDescriptor"); // the native setter, for React
   expect(fn).toContain("'input'");                  // …and the event that syncs it
   // One call, so the guard→insert window (M3) does not grow.
-  const beforeInsert = calls.slice(0, calls.findIndex((c) => c.method === "Input.insertText"));
+  const beforeInsert = calls.slice(0, calls.findIndex(isInsert));
   expect(beforeInsert.filter((c) => c.method === "Runtime.callFunctionOn")).toHaveLength(2);
 });
 
 test("CLEAR: emptying the field never sends the secret to the page early", async () => {
   const { send, calls } = mkSend({ focusHolds: true });
   await typeIntoField(send, "#pw", SECRET);
-  const beforeInsert = calls.slice(0, calls.findIndex((c) => c.method === "Input.insertText"));
+  const beforeInsert = calls.slice(0, calls.findIndex(isInsert));
   expect(JSON.stringify(beforeInsert)).not.toContain(SECRET);
 });
 
 // ── Opt-in synthetic key events ──────────────────────────────────────────────
 //
-// Input.insertText fires native beforeinput/input but NO keyboard events, so a
+// The insert fires beforeinput and a native input but NO keyboard events, so a
 // validator wired to keyup sits at "criteria not met" against a correct value
 // (a server-rendered password form with a keyup-driven strength meter). Opt-in:
 // synthesising key events makes the page believe a human typed, which is a
@@ -425,15 +427,15 @@ test("EVENTS: nothing extra is dispatched by default", async () => {
   const { send, calls } = mkSend({ focusHolds: true });
   await typeIntoField(send, "#pw", SECRET);
   expect(evented(calls)).toEqual([]);
-  expect(calls.map((c) => c.method)).toEqual([
-    "Runtime.evaluate", "Runtime.callFunctionOn", "Runtime.callFunctionOn", "Input.insertText", "Runtime.callFunctionOn",
+  expect(steps(calls)).toEqual([
+    "Runtime.evaluate", "Runtime.callFunctionOn", "Runtime.callFunctionOn", "insert", "Runtime.callFunctionOn",
   ]);
 });
 
 test("DROPPED: a field still empty after the insert (hidden tab) throws input_dropped, never filled", async () => {
   const { send, calls } = mkSend({ focusHolds: true, lands: false });
   await expect(typeIntoField(send, "#pw", SECRET)).rejects.toThrow("input_dropped");
-  const landed = calls.filter((c) => String(c.params.functionDeclaration ?? "").includes("this.value.length"));
+  const landed = calls.filter((c) => !isInsert(c) && String(c.params.functionDeclaration ?? "").includes("this.value.length"));
   expect(landed).toHaveLength(1);
   // The check is boolean-only: it never returns or carries the value.
   expect(JSON.stringify(landed)).not.toContain(SECRET);
@@ -448,7 +450,7 @@ test("EVENTS: opting in fires keydown/keypress/keyup/change AFTER the insert", a
   for (const t of ["keydown", "keypress", "keyup", "change"]) expect(fn).toContain(t);
   // Strictly after the keystroke — a burst before it would fire against an empty
   // field and tell the validator nothing.
-  expect(calls.findIndex((c) => c.method === "Input.insertText"))
+  expect(calls.findIndex(isInsert))
     .toBeLessThan(calls.indexOf(burst[0]));
 });
 
@@ -458,7 +460,7 @@ test("EVENTS: the synthetic events carry NO key data derived from the secret", a
   const fn = String(evented(calls)[0].params.functionDeclaration);
   expect(fn).toContain("Unidentified");
   expect(fn).not.toContain(SECRET);
-  expect(JSON.stringify(calls.filter((c) => c.method !== "Input.insertText"))).not.toContain(SECRET);
+  expect(JSON.stringify(calls.filter((c) => !isInsert(c)))).not.toContain(SECRET);
 });
 
 test("EVENTS: a burst that throws does NOT report the fill as failed", async () => {
@@ -469,8 +471,8 @@ test("EVENTS: a burst that throws does NOT report the fill as failed", async () 
   const send: Send = (async (method: string, params: any = {}) => {
     calls.push({ method, params });
     if (method === "Runtime.evaluate") return { result: { objectId: "OBJ-1" } };
-    if (method === "Input.insertText") { inserted = true; return { result: {} }; }
     if (method === "Runtime.callFunctionOn") {
+      if (isInsert({ method, params })) { inserted = true; return { result: { value: "ok" } }; }
       if (String(params.functionDeclaration).includes("KeyboardEvent")) throw new Error("page died");
       const isCheck = String(params.functionDeclaration).includes("document.activeElement");
       return { result: { value: isCheck ? true : undefined } };
@@ -504,14 +506,14 @@ test("inspectField calls an opacity:0 field INVISIBLE — focus alone would not"
 test("typeIntoField types nothing into an element that is not a text box", async () => {
   const calls: string[] = [];
   const send = (async (method: string, params: any) => {
-    calls.push(method);
+    calls.push(isInsert({ method, params }) ? "insert" : method);
     if (method === "Runtime.evaluate") return { result: { objectId: "EL" } };
     const focus = /scrollIntoView/.test(params.functionDeclaration ?? "");
     const el = { tagName: "IFRAME", focus() { throw new Error("must not be focused"); } };
     return { result: { value: focus ? new Function(`return ${params.functionDeclaration}`)().call(el) : true } };
   }) as Send;
   await expect(typeIntoField(send, "#x", "v")).rejects.toThrow("not_a_text_field");
-  expect(calls).not.toContain("Input.insertText");
+  expect(calls).not.toContain("insert");
 });
 
 test("inspectField returns null for a miss, and never reads .value", async () => {
@@ -550,4 +552,53 @@ test("EVENTS: the clear's input event is composed too — React sees it through 
     c.method === "Runtime.callFunctionOn" &&
     !String(c.params.functionDeclaration).includes("document.activeElement"))!;
   expect(String(focus.params.functionDeclaration)).toContain("bubbles:true,composed:true");
+});
+
+// ── The insert step itself ───────────────────────────────────────────────────
+
+import { CHECKED_INSERT } from "../src/inject.ts";
+
+/** Runs the shipped function against a shim document. `onBefore` plays the page's `beforeinput` handler. */
+function runInsert(onBefore: (box: any, doc: any) => boolean = () => true) {
+  const box: any = { value: "", readOnly: false, disabled: false };
+  const doc: any = { activeElement: box, execCommand: (_c: string, _u: boolean, v: string) => { doc.activeElement.value += v; } };
+  box.ownerDocument = doc;
+  const events: any[] = [];
+  box.dispatchEvent = (e: any) => { events.push(e); return onBefore(box, doc); };
+  class InputEvent { constructor(public type: string, init: object) { Object.assign(this, init); } }
+  const go = () => new Function("document", "InputEvent", `return ${CHECKED_INSERT}`)(doc, InputEvent).call(box, SECRET, null);
+  return { box, doc, events, go };
+}
+
+test("INSERT: types into its own element and tells the page first", () => {
+  const t = runInsert();
+  expect(t.go()).toBe("ok");
+  expect(t.box.value).toBe(SECRET);
+  expect(t.events).toEqual([expect.objectContaining({ type: "beforeinput", inputType: "insertText", data: SECRET, cancelable: true })]);
+});
+
+test("INSERT: focus elsewhere, before or after the page was told, types nothing anywhere", () => {
+  const other = { value: "" };
+  const a = runInsert();
+  a.doc.activeElement = other;
+  expect(a.go()).toBe("focus");
+  expect(a.events).toEqual([]);
+  const b = runInsert((_box, doc) => { doc.activeElement = other; return true; });
+  expect(b.go()).toBe("focus late");
+  expect([a.box.value, b.box.value, other.value]).toEqual(["", "", ""]);
+});
+
+test("INSERT: a page that cancels the event and puts the text in itself is not typed over", () => {
+  const t = runInsert((box) => { box.value = "own"; return false; });
+  expect(t.go()).toBe("ok");
+  expect(t.box.value).toBe("own");
+  expect(runInsert(() => false).go()).toBe("empty");
+});
+
+test("INSERT: its answers become reasons, and nothing is sent any other way", async () => {
+  for (const [says, code] of [["focus", "focus_lost"], ["focus late", "focus_lost"], ["frame", "tab_unavailable"]]) {
+    const { send, calls } = mkSend({ focusHolds: true, insertSays: says });
+    await expect(typeIntoField(send, "#pw", SECRET)).rejects.toThrow(code);
+    expect(calls.some((c) => c.method.startsWith("Input."))).toBe(false);
+  }
 });

@@ -141,7 +141,7 @@ export function submitProbeExpr(passSel: string, token: string): string {
 
 /**
  * Before the click, take focus off the field that was just typed into, as a
- * human's click on the button does. `Input.insertText` fires `input` but not
+ * human's click on the button does. The insert fires `input` but not
  * `change`; the UA fires `change` (trusted) only when an edited field loses
  * focus, and a scripted `.click()` moves no focus. Components that commit their
  * value on `change`/`blur` (common for shadow-DOM form fields) otherwise submit

@@ -21,11 +21,10 @@
 //
 // WHEN. The tab's guard and the frame's own (`guard` below: same frame, same
 // origin and same `loaderId`, all the way up) run right before every insert,
-// and the insert itself (`FRAME_INSERT`) re-checks origin, parents, visibility
-// and focus in the same synchronous step that types. `Input.insertText` goes to
-// whatever holds focus when it arrives, which with several frames can be a
-// document of another origin; this insert is tied to the element, and its
-// execution context dies with the document, so there is no gap to swap into.
+// and the insert itself (`CHECKED_INSERT`) re-checks origin, parents, visibility
+// and focus in the same synchronous step that types. It is tied to the element,
+// and its execution context dies with the document, so there is no gap to swap
+// into.
 
 import type { Send } from "./cdp.ts";
 import { GateAbort, type Guard } from "./gated.ts";

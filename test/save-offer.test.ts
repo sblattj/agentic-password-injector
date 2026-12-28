@@ -31,6 +31,7 @@ function mkEventSend(opts: { contexts?: { id: number; origin: string }[]; quietA
     if (method === "Runtime.evaluate") return { result: { objectId: "OBJ-1" } };
     if (method === "Runtime.callFunctionOn") {
       const f = String(params.functionDeclaration);
+      if (f.includes("execCommand")) return { result: { value: "ok" } };
       if (f.includes("this.value.length")) return { result: { value: true } };
       if (f.includes("document.activeElement")) return { result: { value: true } };
       return { result: { value: undefined } };
@@ -41,6 +42,7 @@ function mkEventSend(opts: { contexts?: { id: number; origin: string }[]; quietA
   return { send, calls, listeners };
 }
 
+const isInsert = (c: Call) => String(c.params.functionDeclaration ?? "").includes("execCommand");
 const quietCalls = (calls: Call[]) => calls.filter((c) => c.method === "Runtime.evaluate" && c.params.contextId !== undefined);
 
 test("#23: quiets ONLY the iCloud Passwords worlds, never the page or another extension", async () => {
@@ -56,11 +58,11 @@ test("#23: typeIntoField quiets before focus and after the insert; the guard is 
   const { send, calls, listeners } = mkEventSend();
   let atGuard: string[] = [];
   await typeIntoField(send, "#pw", SECRET, async () => { atGuard = calls.map((c) => (c.params.contextId ? "quiet" : c.method)); });
-  const order = calls.map((c) => (c.params.contextId ? "quiet" : c.method));
+  const order = calls.map((c) => (c.params.contextId ? "quiet" : isInsert(c) ? "insert" : c.method));
   expect(order).toEqual([
     "Runtime.enable", "quiet",
     "Runtime.evaluate", "Runtime.callFunctionOn", "Runtime.callFunctionOn",
-    "Input.insertText", "Runtime.callFunctionOn",
+    "insert", "Runtime.callFunctionOn",
     "quiet",
   ]);
   expect(atGuard[atGuard.length - 1]).toBe("Runtime.callFunctionOn"); // the focus verification, then the guard, then insert
@@ -86,14 +88,14 @@ test("#23: APINJ_ALLOW_SAVE_OFFERS=1 leaves the extension alone", async () => {
 test("#23: a failing quiet step never stops the fill", async () => {
   const { send, calls } = mkEventSend({ quietThrows: true });
   await typeIntoField(send, "#pw", SECRET);
-  expect(calls.filter((c) => c.method === "Input.insertText").map((c) => c.params.text)).toEqual([SECRET]);
+  expect(calls.filter(isInsert).map((c) => c.params.arguments[0].value)).toEqual([SECRET]);
 });
 
 test("#23: no extension world on the tab = enable only, no evaluate", async () => {
   const { send, calls } = mkEventSend({ contexts: [{ id: 1, origin: "http://localhost:47823" }] });
   await typeIntoField(send, "#pw", SECRET);
   expect(quietCalls(calls)).toEqual([]);
-  expect(calls.filter((c) => c.method === "Input.insertText").length).toBe(1);
+  expect(calls.filter(isInsert).length).toBe(1);
 });
 
 // The expression itself, run against the extension's own variable shapes (top-level

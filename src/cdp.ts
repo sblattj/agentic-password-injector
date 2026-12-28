@@ -43,7 +43,7 @@ export interface Dispatcher { send: Send; handle: (raw: string) => void; pending
  *
  * SECURITY (M2): the per-command timeout MUST be cleared the moment the command
  * settles. An uncleared timer keeps its closure — and therefore the `params`
- * object, which for `Input.insertText` holds the PLAINTEXT password — reachable
+ * object, which for the insert holds the PLAINTEXT password — reachable
  * for CDP_TIMEOUT_MS (15s by default) after the caller has already run
  * `secret = ""`. Clearing on both the resolve and the reject path bounds the
  * plaintext's lifetime to the round-trip.

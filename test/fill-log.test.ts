@@ -63,6 +63,7 @@ function mkSend(mark: Record<string, unknown> | "throw", opts: { lands?: boolean
     if (method === "Runtime.evaluate") return { result: { objectId: "OBJ-1" } };
     if (method === "Runtime.callFunctionOn") {
       const f = String(params.functionDeclaration);
+      if (f.includes("execCommand")) return { result: { value: "ok" } };
       if (f === MARK_FIELD) { if (mark === "throw") throw new Error("gone"); return { result: { value: mark } }; }
       if (f.includes("this.value.length")) return { result: { value: opts.lands ?? true } };
       if (f.includes("document.activeElement")) return { result: { value: true } };
@@ -72,14 +73,15 @@ function mkSend(mark: Record<string, unknown> | "throw", opts: { lands?: boolean
   }) as Send;
   return { send, calls };
 }
+const isInsert = (c: Call) => String(c.params.functionDeclaration ?? "").includes("execCommand");
 const rows = () => (existsSync(LOG) ? readFileSync(LOG, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
 
 test("a password fill writes one row: host, kind, autocomplete, landed; never the value; file 0600", async () => {
   const { send, calls } = mkSend({ host: "accounts.example.test", pw: true, before: "", after: "off" });
   await typeIntoField(send, "#pw", SECRET, undefined, { kind: "password" });
-  const methods = calls.map((c) => (c.params.functionDeclaration === MARK_FIELD ? "mark" : c.method));
+  const methods = calls.map((c) => (c.params.functionDeclaration === MARK_FIELD ? "mark" : isInsert(c) ? "insert" : c.method));
   expect(methods.indexOf("mark")).toBe(1); // right after resolve, before focus
-  expect(methods.indexOf("mark")).toBeLessThan(methods.indexOf("Input.insertText"));
+  expect(methods.indexOf("mark")).toBeLessThan(methods.indexOf("insert"));
   const r = rows();
   expect(r.length).toBe(1);
   expect(r[0]).toMatchObject({ host: "accounts.example.test", kind: "password", landed: true, autocomplete: { before: "", after: "off" }, pid: process.pid });
@@ -106,7 +108,7 @@ test("nothing typed = no row (the guard refused); a dropped insert is logged lan
 test("a failing mark never stops the fill", async () => {
   const { send, calls } = mkSend("throw");
   await typeIntoField(send, "#u", "me@example.test", undefined, { kind: "username" });
-  expect(calls.filter((c) => c.method === "Input.insertText").length).toBe(1);
+  expect(calls.filter(isInsert).length).toBe(1);
   expect(rows()[0]).toMatchObject({ kind: "username", host: "" });
 });
 
