@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.2] - 2026-12-28
+
+### Fixed
+
+- **A code stamped before `since` is checked again right before it goes in.**
+  It is refused if another call in this server process typed it, or began to,
+  in the meantime. Before, a call still looking for the code box, or still
+  preparing it, could type that code a second time.
+
 ## [0.21.1] - 2026-12-28
 
 ### Fixed
