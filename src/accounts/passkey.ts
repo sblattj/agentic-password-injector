@@ -1,4 +1,4 @@
-import { getLoaderId, type Send } from "../cdp.ts";
+import { CdpError, getLoaderId, type Send } from "../cdp.ts";
 import { UNDO_MS, backExpr, findButton, readState } from "./drive.ts";
 
 // Gets the account browser past a passkey page that waits for a security window
@@ -87,7 +87,12 @@ export async function declinePasskey(onTab: OnTab, origins: string[], waitMs: nu
         await send("Page.enable", {});
         script = (await send<{ identifier?: string }>("Page.addScriptToEvaluateOnNewDocument", { source: refuseExpr(origins) }))?.identifier ?? "";
         if (!old || !script) return { ok: false, reason: "passkey_decline_failed" };
-        await send("Page.reload", { loaderId: old }); // refused by the browser when the tab has moved on since: that page is not ours to reload
+        try { await send("Page.reload", { loaderId: old }); } catch (e) {
+          // The browser refuses when the tab has moved on by itself since: that page is not ours to
+          // reload, and the driver reads it afresh. No answer at all is a failure: the reload may still come.
+          if (e instanceof CdpError && e.code === "cdp_error" && ![old, ""].includes(await getLoaderId(send))) return { ok: true };
+          throw e;
+        }
         let landedAt: number | undefined;
         for (;;) {
           try {

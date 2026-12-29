@@ -5,7 +5,7 @@
 import { expect, test } from "bun:test";
 import * as D from "../src/accounts/drive.ts";
 import * as L from "../src/accounts/login.ts";
-import type { Send } from "../src/cdp.ts";
+import { CdpError, type Send } from "../src/cdp.ts";
 
 const PW = "https://login.example.com", IDP = "https://login.example.net", APPROVE = "https://portal.example.org";
 const USER = "me@example.com";
@@ -29,7 +29,7 @@ const WAITING = "Signing in with your passkey\nYour device is opening a security
 const refusedAfter = (ms: number, els: El[]) => (d: Doc, now: number) => (d.asked === "refused" && now - d.at >= ms ? els : []);
 const passkey: PageDef = { origin: IDP, path: "/common/fido/get", body: WAITING, asks: "get", els: refusedAfter(0, [link("Sign in another way", "methods")]) };
 
-function browser(over: Record<string, PageDef> = {}, o: { start?: string; breakSend?: (method: string, expr: string, n: number) => boolean; reloadMs?: number; wedged?: (method: string) => boolean; timeoutMs?: number; moves?: { at: string; to: string }; loaderId?: (id: string) => string } = {}) {
+function browser(over: Record<string, PageDef> = {}, o: { start?: string; breakSend?: (method: string, expr: string, n: number) => boolean; reloadMs?: number; wedged?: (method: string) => boolean; timeoutMs?: number; moves?: { at: string; to: string }; loaderId?: (id: string) => string; refuseReload?: boolean } = {}) {
   const pages: Record<string, PageDef> = { username, passkey, methods, password, signedin, approved, ...over };
   let t = 0, scripts: { id: string; source: string }[] = [], ids = 0, sends = 0, loads = 0, cap = Infinity;
   const timers: { at: number; fn: () => void }[] = [];
@@ -72,14 +72,15 @@ function browser(over: Record<string, PageDef> = {}, o: { start?: string; breakS
     }
   }
   load(o.start ?? "username");
+  const moveNow = () => { if (o.moves) { const { to } = o.moves; o.moves = undefined; load(to); } };
   const conn = () => {
     const own: string[] = [];
     const send = (async (method: string, params: any = {}) => {
       if (o.breakSend?.(method, params.expression ?? "", ++sends)) throw new Error("connection lost");
       if (o.wedged?.(method)) { t = Math.min(t + 15_000, Math.max(t, cap)); throw new Error("cdp_timeout"); }
-      if (o.moves?.at === method) { const { to } = o.moves; o.moves = undefined; load(to); }
+      if (o.moves?.at === method) moveNow();
       if (method === "Page.getFrameTree") return { frameTree: { frame: { loaderId: o.loaderId ? o.loaderId(doc.loader) : doc.loader } } };
-      if (method === "Page.reload" && params.loaderId && params.loaderId !== doc.loader) throw new Error("the loader does not match");
+      if (method === "Page.reload" && (o.refuseReload || (params.loaderId && params.loaderId !== doc.loader))) throw new CdpError("cdp_error", "the loader does not match");
       if (method === "Runtime.evaluate") return { result: { value: evalIn(params.expression) } };
       if (method === "Page.addScriptToEvaluateOnNewDocument") { const id = `S${++ids}`; scripts.push({ id, source: params.source }); own.push(id); return { identifier: id }; }
       if (method === "Page.removeScriptToEvaluateOnNewDocument") { scripts = scripts.filter((s) => s.id !== params.identifier); return {}; }
@@ -122,7 +123,7 @@ function browser(over: Record<string, PageDef> = {}, o: { start?: string; breakS
     fill: (f) => type(f)(), totp: type("totp"), finished: () => doc.page === "approved", log: (l) => st.logs.push(l),
   };
   const run = (hasTotp = false) => D.drive(d, { signinOrigin: PW, signinAltOrigins: [IDP], approveOrigins: [APPROVE], timeoutMs: o.timeoutMs ?? 300_000, hasTotp, expectUser: USER });
-  return { run, d, st, armed, scripts: () => scripts.length, elapsed: () => t, page: () => doc.page, onTab, clock, evalIn, ask: (k: "get" | "create", a: unknown) => (new doc.CC() as any)[k](a) };
+  return { run, d, st, armed, moveNow, scripts: () => scripts.length, elapsed: () => t, page: () => doc.page, onTab, clock, evalIn, ask: (k: "get" | "create", a: unknown) => (new doc.CC() as any)[k](a) };
 }
 
 /** Nothing left armed, no passkey used or made, no secret sent twice, nothing refused outside the IdP. */
@@ -495,11 +496,12 @@ test("a password page reached by its own link is typed into, without asking for 
 });
 
 for (const at of ["Page.enable", "Page.addScriptToEvaluateOnNewDocument", "Page.reload"]) {
-  test(`a tab that moves on by itself just before the reload (${at}) is not loaded again`, async () => {
+  test(`a tab that moves on by itself just before the reload (${at}) is not loaded again, and the sign-in goes on there`, async () => {
     const box = () => [{ type: "password", name: "passwd" }, { text: "Sign in", go: "signedin" }];
     const b = browser({ next: { ...passkey, origin: PW, els: (d, now) => now - d.at >= 500 ? box() : [] } }, { reloadMs: 1_500, moves: { at, to: "next" } });
-    await b.run();
+    expect(await b.run()).toEqual({ ok: true });
     expect(b.st.reloads).toBe(0);
+    expect(b.st.typed).toEqual(["username", "password"]);
     clean(b);
   });
 }
@@ -511,6 +513,18 @@ test("a reload that lands on another host ends the decline at once", async () =>
   expect(await b.d.decline!(8_000, ["sign in another way"])).toEqual({ ok: true });
   expect(b.elapsed()).toBeLessThan(1_000);
   clean(b);
+});
+
+test("a reload the browser refuses although the tab did not move is a failure", async () => {
+  const b = browser({}, { start: "passkey", refuseReload: true });
+  expect(await b.d.decline!(8_000, ["sign in another way"])).toEqual({ ok: false, reason: "passkey_decline_failed" });
+  clean(b);
+});
+
+test("a reload that was not answered is a failure even when the tab has moved: it may still land", async () => {
+  const b = browser({}, { start: "passkey", moves: { at: "Page.reload", to: "password" }, breakSend: (m) => m === "Page.reload" && !!(b.moveNow(), true) });
+  expect(await b.d.decline!(8_000, ["sign in another way"])).toEqual({ ok: false, reason: "passkey_decline_failed" });
+  expect(b.page()).toBe("password");
 });
 
 test("a page that is not a passkey page any more is not loaded again", async () => {
@@ -563,16 +577,16 @@ test("after a call that never answers, nothing more is sent but the removal and 
       if (m === stuck) { hung = true; return new Promise(() => {}); }
       return send(m, p);
     }) as Send));
-    const r = await declinePasskey(onTab, [IDP], 2_000, ["sign in another way"], clock);
+    const r = await declinePasskey(onTab, [IDP], 30_000, ["sign in another way"], clock);
     if (stuck !== "Page.removeScriptToEvaluateOnNewDocument") expect(r.ok).toBe(false);
-    await Bun.sleep(60);
+    await Bun.sleep(100);
     const after = sent.slice(sent.indexOf(stuck) + 1);
     expect(after.filter((m) => m !== "undo" && m !== "Page.removeScriptToEvaluateOnNewDocument")).toEqual([]);
     expect(after).toContain("undo");
     expect(b.scripts()).toBe(0);
     expect(b.armed()).toBe(false);
   }
-}, 5_000);
+}, 20_000);
 
 test("the way out picked is the best one that can be seen", async () => {
   const b = browser({ passkey: { ...passkey, els: () => [link("Sign in another way", "x"), { ...link("Use a verification code", "x"), hidden: true }, link("Use my password", "x")] } }, { start: "passkey" });
