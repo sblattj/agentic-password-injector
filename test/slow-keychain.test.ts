@@ -13,7 +13,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromiumLookup, HELIUM } from "../src/vault/chromium.ts";
-import { keychainExisting, keychainStore } from "../src/vault/keychain.ts";
+import { keychainExisting, keychainStore, keychainStoreTotp, keychainTotpSeed } from "../src/vault/keychain.ts";
 import { execSecurity } from "../src/vault/store.ts";
 
 const ROOT = join(import.meta.dir, "..");
@@ -298,6 +298,11 @@ test("retries of one entry never run `security` side by side, so they cannot sta
   const run = async () => { runs++; most = Math.max(most, ++open); await Bun.sleep(2); open--; return `"acct"<blob>="ann"\n`; };
   await Promise.all(Array.from({ length: 5 }, () => keychainExisting("site", { run })));
   expect([runs, most]).toEqual([5, 1]);
+  // Writes wait in the same line: a seed being saved and a code being asked for.
+  runs = most = 0;
+  const seed = { name: "site", account: "ann", origin: "https://a.example", seed: "JBSWY3DPEHPK3PXP" };
+  await Promise.all([keychainStoreTotp(seed, { run, runStdin: run }), keychainStoreTotp(seed, { run, runStdin: run }), keychainTotpSeed("site", { run })]);
+  expect([runs, most]).toEqual([3, 1]);
 });
 
 test("a failed write lets the next one go", async () => {

@@ -217,7 +217,7 @@ git clone https://github.com/sblattj/agentic-password-injector.git
 cd agentic-password-injector
 bun install
 bun run build     # one file, dist/mcp.js
-bun test          # 446 tests
+bun test          # over 900 tests
 ```
 
 **2. Start a Chromium-family browser with a debug port:**

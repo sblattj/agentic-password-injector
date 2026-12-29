@@ -455,7 +455,7 @@ export async function keychainStoreTotp(e: NewTotpSeed, io: TotpIo = {}): Promis
     ...(io.keychain ? [securityQuote(io.keychain)] : []),
   ].join(" ") + "\n";
   try {
-    await (io.runStdin ?? realRunStdin)(line);
+    await oneAtATime(totpSvc(e.name), async () => (io.runStdin ?? realRunStdin)(line));
   } catch {
     throw new CdpError("vault_error", "keychain write failed");
   }
@@ -510,7 +510,7 @@ export async function keychainStoreSiblingHosts(savedOrigin: string, hosts: read
     "-w", securityQuote(HOSTS_PLACEHOLDER),
     ...(io.keychain ? [securityQuote(io.keychain)] : []),
   ].join(" ") + "\n";
-  try { await (io.runStdin ?? realRunStdin)(line); }
+  try { await oneAtATime(hostsSvc(host), async () => (io.runStdin ?? realRunStdin)(line)); }
   catch { throw new CdpError("vault_error", "keychain write failed"); }
   return c.hosts;
 }
@@ -578,7 +578,7 @@ export async function keychainStoreCodeOnly(e: NewCodeOnly, opts: { replace?: bo
     "-w", securityQuote(CODE_ONLY_PLACEHOLDER),
     ...(io.keychain ? [securityQuote(io.keychain)] : []),
   ].join(" ") + "\n";
-  try { await (io.runStdin ?? realRunStdin)(line); }
+  try { await oneAtATime(svc(e.name), async () => (io.runStdin ?? realRunStdin)(line)); }
   catch { throw new CdpError("vault_error", "keychain write failed"); }
 }
 

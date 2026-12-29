@@ -25,7 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   until it ended, `tools/list` included. The page is still checked right before
   each value is typed, and a fill still makes the same `security` calls. Calls
   for the same entry still run one after the other, so a replace is never seen
-  halfway through and a retry does not put up a second access prompt.
+  halfway through and a retry does not open a second access prompt while the
+  first is still open.
 
 ### Changed
 
