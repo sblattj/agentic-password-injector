@@ -1,0 +1,42 @@
+<!doctype html>
+<!--
+  A sign-in whose passkey page waits for a security window that never opens. Served by
+  test/live-accounts-passkey-page.ts on *.localhost origins; the step is the path, and
+  ?mode= picks how the passkey page behaves once its request was refused:
+    links   another way at once      late   another way after 6 s
+    none    nothing at all           again  another way leads to one more passkey page
+    create  as links, but the reloaded page tries to CREATE a passkey instead
+  Any answer but NotAllowedError counts as still waiting: a headless browser has no
+  security window and may answer with another error at once.
+-->
+<html><head><meta charset="utf-8"><title>Sign in</title></head><body><div id="view"></div>
+<script>
+const q = new URLSearchParams(location.search), mode = q.get("mode") || "links", step = location.pathname;
+const view = document.getElementById("view");
+const at = (host, path, m = mode) => location.origin.replace(/\/\/[^.]+\./, `//${host}.`) + `${path}?mode=${m}`;
+const hit = (p) => fetch(p, { method: "POST" }).catch(() => {});
+const native = (f) => /\[native code\]/.test(Function.prototype.toString.call(f));
+if (step === "/username") {
+  view.innerHTML = `<form method="post" action="${at("idp", mode === "bridge" ? "/x/bridge/fido" : "/x/fido/get")}"><input type="email" name="loginfmt" autocomplete="username"><input type="submit" value="Next"></form>`;
+} else if (step === "/x/fido/get" || step === "/x/bridge/fido") {
+  view.innerHTML = '<h1>Signing in with your passkey</h1><p>Your device is opening a security window.</p><p id="more"></p>';
+  hit("/passkey-page");
+  const loads = Number(sessionStorage.getItem("loads") || 0) + 1; sessionStorage.setItem("loads", loads);
+  const pk = { challenge: new Uint8Array(32), rpId: location.hostname, userVerification: "preferred", timeout: 300000 };
+  const ask = mode === "create" && loads > 1
+    ? navigator.credentials.create({ publicKey: { challenge: new Uint8Array(32), rp: { id: location.hostname, name: "Fixture" }, user: { id: new Uint8Array(16), name: "a", displayName: "a" }, pubKeyCredParams: [{ type: "public-key", alg: -7 }], timeout: 300000 } })
+    : navigator.credentials.get({ publicKey: pk });
+  ask.then(() => hit("/passkey-used"), (e) => {
+    if (e.name !== "NotAllowedError" || mode === "none") return;
+    const go = mode === "again" ? at("idp", "/x/fido/get") : at("id", "/password");
+    setTimeout(() => { document.getElementById("more").innerHTML = `<a href="${go}">Sign in another way</a>`; }, mode === "late" ? 6000 : 0);
+  });
+} else if (step === "/password") {
+  view.innerHTML = `<h1>Enter password</h1><form method="post" action="${at("id", "/signed-in")}"><input type="password" name="passwd"><input type="submit" value="Sign in"></form>`;
+  // Asked when the box gets its text: are the page's own functions back?
+  document.querySelector("input").addEventListener("input", () => {
+    const own = Object.getOwnPropertyNames(window).some((k) => k.startsWith("__apinj"));
+    hit(native(CredentialsContainer.prototype.get) && native(CredentialsContainer.prototype.create) && !own ? "/typed-clean" : "/typed-armed");
+  });
+}
+</script></body></html>

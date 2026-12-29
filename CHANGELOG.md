@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`apinj-accounts login` gets past a passkey page that waits for a security
+  window.** In a fresh browser profile, Microsoft can answer the user name with
+  a passkey page that shows no other way to sign in until its request ends. The
+  sign-in stopped there (`passkey_bridge_no_back`, `stuck_on_passkey`, or
+  `passkey_required` without a stored code). It now loads that page again with
+  its passkey request refused, waits up to 20 seconds for the page's other ways
+  to sign in, which can come late, and goes on to the password. This never uses
+  or creates a passkey, happens only on the sign-in's own origins and only
+  before a password or code was typed, and is undone before one is typed.
+- A passkey page with no way out ends as `passkey_page_no_way_out`, one that
+  keeps coming back as `passkey_page_loop`. The page is described in the log.
+- The passkey bridge page is also left by another way to sign in when it has no
+  Back.
+
+### Changed
+
+- Without a stored code, a passkey page before the password no longer ends the
+  run at once: the password is tried first.
+
+### Added
+
+- `bun run verify:live-accounts-passkey-page`: the sign-in on made-up pages in
+  a throwaway headless browser.
+
 ## [0.22.1] - 2026-12-28
 
 Updating is advised for everyone.

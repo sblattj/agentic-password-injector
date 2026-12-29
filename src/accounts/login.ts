@@ -6,6 +6,7 @@ import { keychainHasTotp, keychainLookup } from "../vault/keychain.ts";
 import type { FillResult } from "../gated.ts";
 import { homeOf, linkKeychains, type Account, type Registry } from "./config.ts";
 import { APPROVE_BUTTONS, PUSH_WAIT_MS, SIGNIN_BUTTONS, clickBack, clickButton, describePage, pickAccount, drive, readState, type DriveResult, type PageState } from "./drive.ts";
+import { declinePasskey, passkeyOff, type DeclineClock, type OnTab } from "./passkey.ts";
 import { launchAccountBrowser, openTab, waitForFirstLoad } from "./browser.ts";
 import { startDeviceLogin, whoami, type Runner, realRunner } from "./kiro.ts";
 import { spawnSync } from "node:child_process";
@@ -23,6 +24,19 @@ export function makeFillers(tabRef: string, domain: string, credential: string, 
     fill: (field: "username" | "password"): Promise<FillResult> =>
       fillCredential({ tabId: tabRef, domain, name: credential, field }, deps),
     totp: (): Promise<FillResult> => fillTotp({ tabId: tabRef, domain, name: credential }, deps),
+  };
+}
+
+/** What the driver does in the page. `origins`: the IdP's own, the only ones where a passkey request is declined. */
+export function pageDeps(onTab: OnTab, origins: string[], clock: DeclineClock) {
+  return {
+    state: () => onTab<PageState | null>((s) => readState(s, [...new Set([...SIGNIN_BUTTONS, ...APPROVE_BUTTONS])])),
+    click: (t: string) => onTab((s) => clickButton(s, t)).catch(() => false),
+    back: () => onTab((s) => clickBack(s)).catch(() => false),
+    pick: (u: string) => onTab((s) => pickAccount(s, u)).catch(() => false as const),
+    decline: (ms: number) => declinePasskey(onTab, origins, ms, clock),
+    declineOff: () => passkeyOff(onTab, clock),
+    ...clock,
   };
 }
 
@@ -83,22 +97,18 @@ export async function loginAccount(r: Registry, name: string, o: LoginOptions): 
     proc.done.then((c) => { exited = c; });
 
     const onTab = <T>(fn: (send: Send) => Promise<T>) => resolveTarget(tabRef).then((t) => withConn(t.wsUrl, fn));
+    const signinOrigin = new URL(l.signinOrigin).origin, signinAltOrigins = (l.signinAltOrigins ?? []).map((u) => new URL(u).origin);
     const res: DriveResult = await drive({
-      state: () => onTab<PageState | null>((s) => readState(s, [...new Set([...SIGNIN_BUTTONS, ...APPROVE_BUTTONS])])),
+      ...pageDeps(onTab, [signinOrigin, ...signinAltOrigins], { sleep: (ms) => Bun.sleep(ms), now: () => Date.now() }),
       fill: fillers.fill,
       totp: fillers.totp,
-      click: (t) => onTab((s) => clickButton(s, t)).catch(() => false),
-      back: () => onTab((s) => clickBack(s)).catch(() => false),
-      pick: (u) => onTab((s) => pickAccount(s, u)).catch(() => false as const),
       reopenDevice: () => onTab((s) => s("Page.navigate", { url: flow.url })).then(() => undefined, () => undefined),
-      sleep: (ms) => Bun.sleep(ms),
-      now: () => Date.now(),
       finished: () => exited !== undefined,
       log: o.log,
       onPush: (n) => { if (n) reportNumber(n, o.log); },
-    }, { signinOrigin: new URL(l.signinOrigin).origin, signinAltOrigins: (l.signinAltOrigins ?? []).map((u) => new URL(u).origin), approveOrigins, timeoutMs: timeoutS * 1000, pushWaitMs: pushWaitMs(), hasTotp: await keychainHasTotp(l.credential), expectUser: expect });
+    }, { signinOrigin, signinAltOrigins, approveOrigins, timeoutMs: timeoutS * 1000, pushWaitMs: pushWaitMs(), hasTotp: await keychainHasTotp(l.credential), expectUser: expect });
 
-    if (!res.ok && res.reason.startsWith("stuck_on_")) {
+    if (!res.ok && /^(stuck_on_|passkey_)/.test(res.reason)) {
       const seen = await onTab(describePage).catch(() => "");
       if (seen) o.log(`page it stopped on: ${seen}`);
     }

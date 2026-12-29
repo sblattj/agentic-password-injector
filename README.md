@@ -446,8 +446,15 @@ How it stays safe:
   and type the code through the injector's gated fill. Without a seed it waits
   the whole timeout. `APINJ_ON_NUMBER` names a command (split on spaces, no
   shell) that runs with the number appended the moment it shows, so a sign-in
-  helper can display it big. A passkey page is walked to a code at once, and
-  without a seed the run stops there. Extra IdP origins (`login.signinAltOrigins`, for
+  helper can display it big. A passkey page is
+  left by its other ways to sign in, to a code or the password. If it shows
+  none, because it waits for a security window, the page is loaded again with
+  its passkey request refused, as if you pressed Cancel. That happens only on
+  the sign-in's own origins, only before a password or code was typed, at most
+  twice per run; it never uses or creates a passkey. A page with no way out ends
+  the run (`passkey_page_no_way_out`, `passkey_page_loop`). For this, the
+  passkey page's host must be the sign-in origin or listed as an extra one.
+  Extra IdP origins (`login.signinAltOrigins`, for
   example the IdP's passkey host) only get allowlisted link clicks, never typing.
 - **Every keystroke goes through the gate.** `login` calls the same
   `fillCredential` / `fillTotp` the MCP tools use (`makeFillers`,
@@ -509,6 +516,10 @@ APINJ_LIVE_BROWSER=<chromium binary> bun run verify:live-hidden-tab-login
 # changes or is not in focus mid-fill gets nothing more. Runs twice, once with a process per site.
 # Same kind of throwaway browser.
 bun run verify:live-frame-login
+
+# The accounts sign-in on made-up pages whose passkey page waits for a security window
+# that never opens. Starts its own headless test browser with a temp profile.
+bun run verify:live-accounts-passkey-page
 
 # The Bitwarden backend (issue #22) end to end: a real bw serve, the real unlock,
 # list, login, a refused wrong origin and fill_totp, with the vault checked locked
