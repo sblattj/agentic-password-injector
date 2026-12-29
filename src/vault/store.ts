@@ -525,6 +525,9 @@ export class LibsecretStore implements SecretStore {
     const r = this.x("secret-tool", ["lookup", ...this.itemPairs(it)]);
     // `find` just saw the item, so a failed lookup is a locked or refused read.
     if (r.status !== 0) throw fault("secret service read failed");
+    // An item with no account cannot be asked for alone: the lookup also matches any other user's item of that name.
+    // Counted after the lookup, so one that was added just before it is seen.
+    if (it.account === null && this.search(service).length !== 1) throw fault("not the only item under this name");
     return r.stdout;
   }
 

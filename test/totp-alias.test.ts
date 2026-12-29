@@ -121,7 +121,7 @@ function deps(username: string, seen: { seed: string | null }): Deps {
     totpCode: (seed) => { seen.seed = seed; return "000000"; },
     keychainHasTotp: (n) => kc.keychainHasTotp(n, io),
     keychainTotpSeed: (n) => kc.keychainTotpSeed(n, io),
-    keychainTotpEntry: (n) => kc.keychainTotpEntry(n, io),
+    keychainTotpEntry: (n, account) => kc.keychainTotpEntry(n, io, account),
     keychainTotpName: (domain: string, name?: string) => kc.keychainTotpName(domain, name, io),
     keychainTotpNameForLogin: (domain: string, username: string, origin: string) => kc.keychainTotpNameForLogin(domain, username, origin, io),
     sleep: async () => {},

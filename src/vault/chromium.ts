@@ -11,6 +11,8 @@ export interface Cred {
   origin: string; username: string;
   /** Usually async (a `security` run, or an HTTP call for Bitwarden). Callers always await it. */
   getSecret: () => string | Promise<string>;
+  /** Set by the Keychain: throws `vault_error` when the entry belongs to another site or user since lookup. Reads no secret. */
+  assertSame?: () => Promise<void>;
   /** Set by backends that know it from list metadata (Bitwarden). Absent = ask the Keychain. */
   hasTotp?: boolean;
   /** Set by backends that hold the TOTP seed with the login (Bitwarden). Absent = the Keychain `apinj-totp:` entry. */

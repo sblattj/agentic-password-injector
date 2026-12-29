@@ -50,7 +50,8 @@ test("lookup reads attributes only; the key is read lazily and validated", async
   expect(calls[0]).not.toContain("-w");
   expect(calls[0]).not.toContain("-g");
   expect(await e.getRecord()).toEqual(REC);
-  expect(calls).toHaveLength(2);
+  // The key, then the attributes again: still the entry that was looked up.
+  expect(calls.slice(1).map((c) => c.includes("-w"))).toEqual([true, false]);
 });
 
 test("lookup: miss is null, fault is vault_locked, garbage record is vault_error", async () => {

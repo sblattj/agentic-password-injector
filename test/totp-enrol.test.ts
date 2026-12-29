@@ -297,8 +297,13 @@ describe.skipIf(process.platform !== "darwin")("keychain round trip on a temp ke
       expect(await keychainHasTotp("example", io)).toBe(false);
       await keychainStoreTotp({ name: "example", account: "alice@example.com", origin: ENROL, seed: SEED, fill: ["https://verify.example.org"] }, io);
       expect(await keychainHasTotp("example", io)).toBe(true);
-      expect(await keychainTotpEntry("example", io)).toEqual({ origin: ENROL, fill: ["https://verify.example.org"] });
+      const e = (await keychainTotpEntry("example", io))!;
+      expect(e).toMatchObject({ origin: ENROL, fill: ["https://verify.example.org"] });
       expect(await keychainTotpSeed("example", io)).toBe(SEED);
+      // Held to the entry that was read: the seed comes back while it is that one, and not once it is another.
+      expect(await keychainTotpSeed("example", io, e.seen)).toBe(SEED);
+      execFileSync("security", ["add-generic-password", "-U", "-s", "apinj-totp:example", "-a", "alice@example.com", "-j", "https://other.example.org", "-w", "made-up", kc]);
+      await expect(keychainTotpSeed("example", io, e.seen)).rejects.toThrow("vault_error");
       for (const a of argv) expect(a.join(" ")).not.toContain(SEED);
     } finally {
       try { execFileSync("security", ["delete-keychain", kc]); } catch { /* already gone */ }

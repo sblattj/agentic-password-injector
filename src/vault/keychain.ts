@@ -94,12 +94,68 @@ export interface KeychainIo { run?: SecurityRunner }
 const realRun: SecurityRunner = defaultRun;
 
 async function securityRun(args: string[], run: SecurityRunner = realRun): Promise<string | null> {
-  try {
-    return await oneAtATime(serviceOf(args), async () => run(args));
-  } catch (e) {
+  return oneAtATime(serviceOf(args), () => runOrMiss(args, run));
+}
+
+/** One `security` run, NOT queued: only for use inside a `oneAtATime` slot (a second slot for the same name would wait forever). */
+async function runOrMiss(args: string[], run: SecurityRunner): Promise<string | null> {
+  try { return await run(args); }
+  catch (e) {
     if (isItemNotFound(e)) return null;
     throw new CdpError("vault_locked", "keychain access failed");
   }
+}
+
+// ── The entry a fill was approved for ────────────────────────────────────────
+//
+// A fill reads an entry twice: its attributes first (which site, which user),
+// and the secret much later, past the origin gate and the consent dialog. The
+// entry can come to belong to another site or user in between, and its new
+// secret must not be typed on the page the old one was approved for.
+
+/** Who an entry belongs to, as `security` printed it: the raw account and comment values. Holds no secret. */
+export type EntryStamp = string;
+
+/**
+ * The raw values, not the parsed ones: two comments that parse alike still count
+ * as a change. Both the rest of the line and the quoted value: a value may hold a
+ * quote (the parsers stop there) or a line break (they read past it).
+ */
+export function entryStamp(attrs: string): EntryStamp {
+  return JSON.stringify(["acct", "icmt"].flatMap((k) =>
+    ["(.*)", '("[^"]*")'].map((v) => attrs.match(new RegExp(`"${k}"<blob>=${v}`))?.[1] ?? null)));
+}
+
+/** `-a <account>` when `security` can select by it: a replace can leave two users under one name for a moment. */
+function accountArgs(stamp: EntryStamp): string[] {
+  const m = /^"([^"]*)"$/.exec((JSON.parse(stamp) as (string | null)[])[0] ?? "");
+  return m && isStorableUsername(m[1]) ? ["-a", m[1]] : [];
+}
+
+const changed = () => new CdpError("vault_error", "keychain entry changed since lookup");
+
+/** Throws `vault_error` unless the entry still belongs to the site and user in `seen`. ATTRIBUTES ONLY. */
+export async function assertSameEntry(service: string, seen: EntryStamp, io: TotpIo = {}): Promise<void> {
+  const now = await securityRun(["find-generic-password", "-s", service, ...accountArgs(seen), ...kcArgs(io)], io.run);
+  if (now === null || entryStamp(now) !== seen) throw changed();
+}
+
+/**
+ * The secret of the entry whose attributes were `seen`. Throws `vault_error` when
+ * it is gone or belongs to another site or user now; a new secret for the same
+ * site and user is fine. The attributes are read AFTER the secret, so a change
+ * made before or during the secret read is seen, also one made by another process.
+ */
+export async function readSameEntry(service: string, seen: EntryStamp, io: TotpIo = {}): Promise<string> {
+  const run = io.run ?? realRun;
+  const find = ["find-generic-password", "-s", service, ...accountArgs(seen)];
+  return oneAtATime(service, async () => {
+    const w = await runOrMiss([...find, "-w", ...kcArgs(io)], run);
+    if (w === null) throw new CdpError("vault_error", "keychain entry vanished between lookup and read");
+    const now = await runOrMiss([...find, ...kcArgs(io)], run);
+    if (now === null || entryStamp(now) !== seen) throw changed();
+    return w;
+  });
 }
 
 function svc(name: string) { return `apinj:${name}`; }
@@ -124,11 +180,13 @@ export async function keychainLookup(name: string, io: KeychainIo = {}): Promise
   // user hunting for a credential they already created. Surface it as a fault.
   if (!acct) throw new CdpError("vault_error", "keychain entry is missing its account attribute");
   const { origin, flags } = parseComment(attrs);
+  const seen = entryStamp(attrs);
+  const assertSame = () => assertSameEntry(svc(name), seen, io);
   // Issue #15: a code-only entry holds a placeholder, not a password. It binds the
   // code tools' origin gate and nothing else; its "secret" is never read.
   if (isCodeOnly(flags)) {
     return {
-      origin, username: acct, codeOnly: true,
+      origin, username: acct, codeOnly: true, assertSame,
       getSecret: () => { throw new CdpError("no_password", "code-only entry has no password"); },
     };
   }
@@ -136,13 +194,8 @@ export async function keychainLookup(name: string, io: KeychainIo = {}): Promise
   return {
     origin,
     username: acct,
-    getSecret: async () => {
-      const w = await securityRun(["find-generic-password", "-s", svc(name), "-w"], io.run);
-      // The attribute read succeeded moments ago, so a miss here is not "no such
-      // credential" — the entry was deleted or the read was refused mid-flight.
-      if (w === null) throw new CdpError("vault_error", "keychain entry vanished between lookup and read");
-      return w.trim();
-    },
+    assertSame,
+    getSecret: async () => (await readSameEntry(svc(name), seen, io)).trim(),
   };
 }
 
@@ -184,15 +237,8 @@ export async function keychainSecret(name: string, io: KeychainIo = {}): Promise
   const attrs = await securityRun(["find-generic-password", "-s", svc(name)], io.run);
   if (attrs === null) return null;
   const { origin, flags } = parseComment(attrs);
-  return {
-    origin,
-    flags,
-    getSecret: async () => {
-      const w = await securityRun(["find-generic-password", "-s", svc(name), "-w"], io.run);
-      if (w === null) throw new CdpError("vault_error", "keychain entry vanished between lookup and read");
-      return w.trim();
-    },
-  };
+  const seen = entryStamp(attrs);
+  return { origin, flags, getSecret: async () => (await readSameEntry(svc(name), seen, io)).trim() };
 }
 
 // ── Writing a credential (`save_credential`) ─────────────────────────────────
@@ -395,14 +441,24 @@ export async function keychainTotpNameForLogin(domain: string, username: string,
   return null;
 }
 
-function siteOf(origin: string): string | null {
+/** The registrable domain of a stored origin, or null. */
+export function siteOf(origin: string): string | null {
   const o = normalizeSaveOrigin(origin);
   if (!o) return null;
   try { return registrableDomain(new URL(o).hostname); } catch { return null; }
 }
 
-/** Reads the base32 TOTP seed. NEVER let the return value cross a tool boundary. */
-export async function keychainTotpSeed(name: string, io: TotpIo = {}): Promise<string | null> {
+/**
+ * Reads the base32 TOTP seed. NEVER let the return value cross a tool boundary.
+ * With `seen` (from `keychainTotpEntry`, null when there was no entry), the seed
+ * comes back only if the entry is still that one; else this throws `vault_error`.
+ */
+export async function keychainTotpSeed(name: string, io: TotpIo = {}, seen?: EntryStamp | null): Promise<string | null> {
+  if (seen) return (await readSameEntry(totpSvc(name), seen, io)).trim() || null;
+  if (seen === null) {
+    if (await keychainHasTotp(name, io)) throw changed();
+    return null;
+  }
   const w = await securityRun(["find-generic-password", "-s", totpSvc(name), "-w", ...kcArgs(io)], io.run);
   return w === null ? null : (w.trim() || null);
 }
@@ -421,14 +477,19 @@ export async function keychainTotpSeed(name: string, io: TotpIo = {}): Promise<s
  * hand. Both are set at storage time, never by a caller at fill time, and an
  * entry with neither keeps the old behaviour: the credential's origin only.
  * Origins that do not normalise (http to a non-loopback host, junk) are dropped.
+ * `account`: the entry was picked by its account, so read that one, not
+ * whichever is found first under the name.
  */
-export async function keychainTotpEntry(name: string, io: TotpIo = {}): Promise<{ origin: string; fill: string[] } | null> {
-  const attrs = await securityRun(["find-generic-password", "-s", totpSvc(name), ...kcArgs(io)], io.run);
+export async function keychainTotpEntry(name: string, io: TotpIo = {}, account?: string): Promise<TotpEntry | null> {
+  const attrs = await securityRun(["find-generic-password", "-s", totpSvc(name), ...(account !== undefined ? ["-a", account] : []), ...kcArgs(io)], io.run);
   if (attrs === null) return null;
   const { origin, flags } = parseComment(attrs);
   const fill = (flags.fill ?? "").split(",").map((o) => normalizeSaveOrigin(o)).filter((o): o is string => !!o);
-  return { origin: normalizeSaveOrigin(origin) ?? "", fill };
+  return { origin: normalizeSaveOrigin(origin) ?? "", fill, seen: entryStamp(attrs) };
 }
+
+/** `seen` says which entry this was, so the later seed read can be held to it. */
+export interface TotpEntry { origin: string; fill: string[]; seen?: EntryStamp }
 
 export interface NewTotpSeed { name: string; account: string; origin: string; seed: string; fill?: string[] }
 

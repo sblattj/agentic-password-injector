@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { type CdpError, getLoaderId, getOrigin, resolveTarget, withConn, type Send } from "./cdp.ts";
+import { CdpError, getLoaderId, getOrigin, resolveTarget, withConn, type Send } from "./cdp.ts";
 import { type ConsentOutcome, confirmInjection, confirmSecretInjection, consentTimeoutS, dialogRequired, promptForPassword } from "./consent.ts";
 import { PUBLIC_SUFFIXES } from "./domain.ts";
 import { originMatches } from "./origin.ts";
@@ -23,7 +23,7 @@ import { totpCode } from "./totp.ts";
 import { resolveCredential, type Resolved } from "./vault/index.ts";
 import {
   isCodeOnly, isStorablePassword, isStorableUsername, keychainExisting, keychainHasTotp, keychainSecret, keychainStore,
-  keychainSiblingHosts, keychainTotpEntry, keychainTotpName, keychainTotpNameForLogin, keychainTotpSeed, type NewCredential, type SecretEntry,
+  keychainSiblingHosts, keychainTotpEntry, keychainTotpName, keychainTotpNameForLogin, keychainTotpSeed, siteOf, type EntryStamp, type NewCredential, type SecretEntry, type TotpEntry,
 } from "./vault/keychain.ts";
 import { siblingHint, siblingOrigins } from "./siblings.ts";
 import type { Cred } from "./vault/chromium.ts";
@@ -61,12 +61,13 @@ export interface Deps {
   inspectField: (send: Send, selector: string) => Promise<{ type: string; visible: boolean; textBox?: boolean } | null>;
   totpCode: (seed: string) => string;
   keychainHasTotp: (name: string) => Awaitable<boolean>;
-  keychainTotpSeed: (name: string) => Awaitable<string | null>;
+  /** `seen` (from `keychainTotpEntry`): throws `vault_error` when the entry is not that one any more. */
+  keychainTotpSeed: (name: string, seen?: EntryStamp | null) => Awaitable<string | null>;
   /**
    * The `apinj-totp:<name>` entry's STORED fill-origin mapping (issue #10):
    * attributes only. Optional so older test doubles keep the old behaviour.
    */
-  keychainTotpEntry?: (name: string) => Awaitable<{ origin: string; fill: string[] } | null>;
+  keychainTotpEntry?: (name: string, account?: string) => Awaitable<TotpEntry | null>;
   /**
    * Issue #27: the `apinj-totp:` entry name that holds the seed for (domain, name):
    * the exact name first, then `<site>-<name>` aliases whose stored account is
@@ -117,8 +118,8 @@ export const REAL_DEPS: Deps = {
   inspectField,
   totpCode: (seed) => totpCode(seed),
   keychainHasTotp,
-  keychainTotpSeed,
-  keychainTotpEntry: (name) => keychainTotpEntry(name),
+  keychainTotpSeed: (name, seen) => keychainTotpSeed(name, {}, seen),
+  keychainTotpEntry: (name, account) => keychainTotpEntry(name, {}, account),
   keychainTotpName: (domain, name) => keychainTotpName(domain, name),
   keychainTotpNameForLogin: (domain, username, origin) => keychainTotpNameForLogin(domain, username, origin),
   siblingHosts: (savedOrigin) => keychainSiblingHosts(savedOrigin),
@@ -582,6 +583,8 @@ export async function fillCredential(args: unknown, d: Deps = REAL_DEPS): Promis
       }, { drawHidden: true });
       if (!at.found) return notFound("no_username_field", at);
       const sel = at.found;
+      // No secret is read here, so ask: the user name of an entry that has moved on is not typed either.
+      try { await cred.assertSame?.(); } catch (e) { return fail(vaultFailReason(e)); }
       return typeInto(at, async (type) => {
         await type("username", (send, guard) => d.typeIntoField(send, sel, cred.username, guard, { events, kind: "username" }));
         return { filled: true };
@@ -779,6 +782,8 @@ export async function fillTotp(args: unknown, d: Deps = REAL_DEPS): Promise<Fill
   const name = typeof a.name === "string" ? a.name : undefined;
   let entryName = name ?? domain;
   let mapped: string[] = [];
+  /** The entry the seed must still come from: null when there was none, undefined when this vault cannot say. */
+  let seen: EntryStamp | null | undefined;
 
   // Which `apinj-totp:` entry, and its STORED mapping (issue #10: the enrol
   // confirm box often sits on another origin than the login; the entry may carry
@@ -792,7 +797,15 @@ export async function fillTotp(args: unknown, d: Deps = REAL_DEPS): Promise<Fill
     if (cred.getTotpSeed || !isValidDomain(domain)) return [];
     if (d.keychainTotpName) entryName = (await totpEntryName(d, domain, name, cred)) ?? entryName;
     if (d.keychainTotpEntry) {
-      const e = await d.keychainTotpEntry(entryName);
+      // An entry that was picked by its account (an alias, or the resolved login's own) is read by it, and the
+      // latter must still be for the login's site: it can have changed since the pick.
+      const byLogin = name === undefined && entryName !== domain;
+      const owner = byLogin ? cred.username : name !== undefined && entryName !== name ? name : undefined;
+      const e = await d.keychainTotpEntry(entryName, owner);
+      if (e?.seen !== undefined && byLogin && siteOf(e.origin) !== siteOf(savedOriginFor(cred))) {
+        throw new CdpError("vault_error", "TOTP entry changed since it was picked");
+      }
+      seen = e ? e.seen : null;
       if (e) mapped = [e.origin, ...e.fill].filter(Boolean);
     }
     return mapped;
@@ -807,8 +820,12 @@ export async function fillTotp(args: unknown, d: Deps = REAL_DEPS): Promise<Fill
     if (cred.getTotpSeed) {
       try { seed = await cred.getTotpSeed(); }
       catch (e) { return fail((e as CdpError)?.code === "bad_totp_seed" ? "bad_totp_seed" : vaultFailReason(e)); }
-    } else seed = await d.keychainTotpSeed(entryName);
+    } else {
+      try { seed = await d.keychainTotpSeed(entryName, seen); } catch (e) { return fail(vaultFailReason(e)); }
+    }
     if (!seed) return fail("no_totp");
+    // The page was approved for the login's site, so the login must not have moved on either.
+    try { await cred.assertSame?.(); } catch (e) { return fail(vaultFailReason(e)); }
 
     const at = await findCodeBox(send, guard, bound, d, selector);
     if (!at.found) return notFound("no_otp_field", at);

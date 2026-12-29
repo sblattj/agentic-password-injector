@@ -1,5 +1,5 @@
 import { CdpError } from "../cdp.ts";
-import { isItemNotFound, parseAcct, parseComment, securityQuote, type SecurityRunner, type SecurityStdinRunner } from "./keychain.ts";
+import { entryStamp, isItemNotFound, parseAcct, parseComment, readSameEntry, securityQuote, type SecurityRunner, type SecurityStdinRunner } from "./keychain.ts";
 import { defaultRun, defaultRunStdin, oneAtATime, serviceOf } from "./store.ts";
 
 // ── Agent passkeys in the Keychain ───────────────────────────────────────────
@@ -79,12 +79,12 @@ export async function passkeyLookup(name: string, io: PasskeyIo = {}): Promise<P
   const r = io.run ?? realRun;
   const attrs = await run(["find-generic-password", "-s", passkeySvc(name)], r);
   if (attrs === null) return null;
+  const seen = entryStamp(attrs);
   return {
     origin: parseComment(attrs).origin,
     rpId: parseAcct(attrs) ?? "",
     getRecord: async () => {
-      const w = await run(["find-generic-password", "-s", passkeySvc(name), "-w"], r);
-      if (w === null) throw new CdpError("vault_error", "keychain entry vanished between lookup and read");
+      const w = await readSameEntry(passkeySvc(name), seen, { run: r });
       let rec: unknown;
       try { rec = JSON.parse(w.trim()); } catch { throw new CdpError("vault_error", "passkey record unreadable"); }
       if (!isValidRecord(rec)) throw new CdpError("vault_error", "passkey record unreadable");

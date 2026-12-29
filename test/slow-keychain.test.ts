@@ -35,7 +35,7 @@ async function until(what: string, ok: () => boolean) {
   for (let i = 0; i < 500; i++) { if (ok()) return; await Bun.sleep(20); }
   throw new Error(`never happened: ${what}`);
 }
-const readingSecretOf = (name: string) => until(`secret read of ${name}`, () => calls().some((c) => c.includes(`apinj:${name} -w`)));
+const readingSecretOf = (name: string) => until(`secret read of ${name}`, () => calls().some((c) => c.includes(`apinj:${name} -a agent -w`)));
 
 beforeAll(() => {
   dir = mkdtempSync(join(tmpdir(), "apinj-slow-"));
@@ -170,8 +170,9 @@ describe.each([["src/mcp.ts"], ["the bundle"]])("%s", (which) => {
       release("slow");
       expect(await s.answer(2)).toEqual({ filled: true });
       expect(steps.TAB1.at(-1)).toBe("type:value-of-slow");
-      // Two runs per fill: attributes first, then the one secret. No more than before.
-      expect(calls().length).toBe(4);
+      // Three runs per fill: attributes, the one secret, then the attributes again to see it is still that entry.
+      expect(calls().length).toBe(6);
+      expect(calls().filter((c) => c.includes(" -w")).length).toBe(2);
     } finally { release("slow"); s.proc.kill(); }
   }, 30_000);
 

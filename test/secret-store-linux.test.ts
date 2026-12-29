@@ -86,7 +86,9 @@ describe.skipIf(!linux)("Linux default secret store (no Keychain)", () => {
     expect(await keychainTotpName("github.com", "alice")).toBe("github-alice");
     expect(await keychainTotpName("github.com", "bob")).toBe(null);
     expect(await keychainTotpSeed("github-alice")).toBe("JBSWY3DPEHPK3PXPJBSWY3DP");
-    expect(await keychainTotpEntry("github-alice")).toEqual({ origin: "https://github.com", fill: ["https://verify.github.com"] });
+    const e = (await keychainTotpEntry("github-alice", {}, "alice"))!;
+    expect(e).toMatchObject({ origin: "https://github.com", fill: ["https://verify.github.com"] });
+    expect(await keychainTotpSeed("github-alice", {}, e.seen)).toBe("JBSWY3DPEHPK3PXPJBSWY3DP");
     // No replace path for a seed: a second write of the same entry is refused.
     await expect(keychainStoreTotp({ name: "github-alice", account: "alice", origin: "https://github.com", seed: "KRSXG5CTMVRXEZLUKRSXG5CT" })).rejects
       .toThrow();

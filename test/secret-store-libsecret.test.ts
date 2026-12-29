@@ -47,7 +47,7 @@ test.if(on)("production entry points round-trip through libsecret", async () => 
 
   await keychainStoreTotp({ name: "ls-test", account: "alice", origin: "https://auth.ls.example", seed: "JBSWY3DPEHPK3PXP", fill: ["https://v.ls.example"] });
   expect(await keychainTotpSeed("ls-test")).toBe("JBSWY3DPEHPK3PXP");
-  expect(await keychainTotpEntry("ls-test")).toEqual({ origin: "https://auth.ls.example", fill: ["https://v.ls.example"] });
+  expect(await keychainTotpEntry("ls-test")).toMatchObject({ origin: "https://auth.ls.example", fill: ["https://v.ls.example"] });
   await expect(keychainStoreTotp({ name: "ls-test", account: "alice", origin: "https://auth.ls.example", seed: "KRSXG5CTMVRXEZLU" })).rejects.toThrow();
 
   expect(await keychainStoreSiblingHosts("https://online.example.com", ["www.example.com"])).toEqual(["www.example.com"]);
