@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.22.1] - 2026-12-28
+
+Updating is advised for everyone.
+
+### Security
+
+- **A saved entry that changes while it is being filled in is no longer typed.**
+  When an entry came to belong to another site or user during a fill, its new
+  secret could be typed on the page the old one was approved for. The entry is
+  now checked again when its secret is read. If its site, user or flags are not
+  the ones the fill started with, nothing is typed, the user name included, and
+  the answer is `vault_error`. This covers `login`, `fill_credential`,
+  `fill_secret`, `fill_totp` and `passkey_login`, with the macOS Keychain and
+  with the Linux stores. A new password for the same site and user is still
+  filled in. Passwords read from a browser's store or from Bitwarden were not
+  affected; a code entry in the Keychain that is used with a browser login was.
+- With libsecret, an entry that has no account is not read while another
+  account's entry has the same name (`vault_locked`): the other one's secret
+  could come back.
+
+### Changed
+
+- A fill reads the entry's attributes once more than before, `fill_totp` those
+  of the login too. These extra `security` calls read no secret.
+- With two code entries under one alias, `fill_totp` uses the one saved for the
+  account it looked for, not the one that is found first.
+
 ## [0.22.0] - 2026-12-28
 
 ### Added
