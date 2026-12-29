@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-28
+
+### Added
+
+- **The server also comes as one built file, `dist/mcp.js`.** An idle server
+  started from it takes about 28% less memory (20.7 MB against 28.7 MB, median
+  of 5 starts, Bun 1.4.3 on macOS). It is in the npm package; in a clone,
+  `bun run build` makes it. Registrations that point at `src/mcp.ts` keep
+  working and need no change.
+
+### Fixed
+
+- **One slow Keychain call no longer holds up every other request.** The macOS
+  `security` runs and the copy of a browser's login store are awaited now.
+  Before, a locked keychain or an open access prompt froze the whole server
+  until it ended, `tools/list` included. The page is still checked right before
+  each value is typed, and a fill still makes the same `security` calls. Calls
+  for the same entry still run one after the other, so a replace is never seen
+  halfway through and a retry does not put up a second access prompt.
+
+### Changed
+
+- When a browser's encryption key cannot be read, `security`'s own error line
+  is no longer copied to the server's stderr. The answer is still
+  `vault_locked`.
+
 ## [0.21.2] - 2026-12-28
 
 ### Fixed
