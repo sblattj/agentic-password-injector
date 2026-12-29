@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`fill_email_code` finds a code sent right after the request.** Some
+  mailboxes keep only a whole-second time for a message, so a code written half
+  a second after `since` could look up to 999 ms older than the request and was
+  skipped as `no_message` on every try. A message stamped exactly on the start
+  of `since`'s own second now counts. Any other stamp before `since` is still
+  refused. `fill_sms_code` had the same trap for Messages rows that hold whole
+  seconds and follows the same rule.
+- **That slack does not bring back a used code.** A code stamped before `since`
+  waits up to 4 s for a newer one, and one this server process has already
+  typed, in this message or another copy of it, is not typed on that slack.
+- Two text messages with the same time: the one stored last now counts as the
+  newest.
+
+### Added
+
+- `no_code` has a third `detail`, `message_just_before_since`: some message
+  came, but in the 10 s or so before the request, or its code was already
+  typed. It is one fixed word and says nothing about the message.
+
 ## [0.21.0] - 2026-12-28
 
 ### Added

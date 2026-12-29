@@ -58,6 +58,7 @@ function deps(o: { tab?: string; siblings?: string[]; codeOnly?: boolean; secret
   } as unknown as Deps;
   const src: CodeSource = { kind: "email", fetchSince: async () => [{ at: NOW, sender: "noreply@example.com", body: BODY }] };
   const c: CodeDeps = {
+    usedCodes: new Map(),
     sms: () => ({ ...src, kind: "sms" }), email: () => src,
     sleep: async () => {}, now: () => NOW,
     confirm: async () => { spy.codeConsent++; return true; },

@@ -5,7 +5,7 @@
 // an error message: a body can carry the code, and a sender can carry PII.
 
 export interface CodeMessage {
-  /** When the message arrived, ms since the Unix epoch. */
+  /** When the message arrived, ms since the Unix epoch. May be a whole second, and the sender's. */
   at: number;
   /** Phone number / short code / email address of the sender. */
   sender: string;

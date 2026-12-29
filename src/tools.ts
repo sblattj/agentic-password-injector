@@ -1,3 +1,4 @@
+import { createHash, randomBytes } from "node:crypto";
 import { type CdpError, getLoaderId, getOrigin, resolveTarget, withConn, type Send } from "./cdp.ts";
 import { type ConsentOutcome, confirmInjection, confirmSecretInjection, consentTimeoutS, dialogRequired, promptForPassword } from "./consent.ts";
 import { PUBLIC_SUFFIXES } from "./domain.ts";
@@ -983,6 +984,11 @@ export interface CodeDeps {
   sleep: (ms: number) => Promise<void>;
   now: () => number;
   confirm: (kind: "sms_code" | "email_code", origin: string) => Promise<boolean | ConsentOutcome>;
+  /**
+   * Codes (by `codeKey`) in use: how many calls are typing one now, `Infinity` once it was typed.
+   * Read only for a message stamped before `since`.
+   */
+  usedCodes: Map<string, number>;
 }
 
 export const REAL_CODE_DEPS: CodeDeps = {
@@ -991,6 +997,7 @@ export const REAL_CODE_DEPS: CodeDeps = {
   sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
   now: () => Date.now(),
   confirm: async (kind, origin) => !dialogRequired() || confirmKind(kind, origin),
+  usedCodes: new Map(),
 };
 
 export const CODE_WAIT_DEFAULT_MS = 20_000;
@@ -1000,6 +1007,25 @@ export const CODE_LOOKBACK_MAX_MS = 10 * 60_000;
 /** Default lookback when the caller gives no `since`: covers "clicked Send code, then called the tool". */
 export const CODE_LOOKBACK_DEFAULT_MS = 60_000;
 const CODE_POLL_MS = 2_000;
+/** A message stamped this much before `since`'s second is reported (`message_just_before_since`), never filled. */
+export const CODE_NEAR_MISS_MS = 10_000;
+/** How long a code stamped before `since` waits for a newer one before it is typed. */
+export const CODE_SAME_SECOND_HOLD_MS = 4_000;
+/** Longest wait for the one look at mail from just before `since`. It only picks the `detail` word. */
+const CODE_NEAR_MISS_LOOK_MS = 2_000;
+const CODE_KEY_SALT = randomBytes(16);
+/** Remembers a code without keeping it. The code, not the message: the same code can come in two copies. */
+const codeKey = (code: string): string => createHash("sha256").update(CODE_KEY_SALT).update(code).digest("hex");
+
+/** Did any message come in the seconds before `second`? Read once, only when the call has already come up empty. */
+async function cameJustBefore(src: CodeSource, second: number, since: number, capMs: number): Promise<boolean> {
+  if (capMs <= 0) return false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const look = (async () => (await src.fetchSince(second - CODE_NEAR_MISS_MS))
+    .some((m) => m.at >= second - CODE_NEAR_MISS_MS && m.at < since))().catch(() => false);
+  const cap = new Promise<boolean>((r) => { timer = setTimeout(() => r(false), capMs); });
+  try { return await Promise.race([look, cap]); } finally { clearTimeout(timer); }
+}
 
 const SOURCE_REASONS = new Set(["messages_access_denied", "email_source_unavailable", "email_source_error", "source_error"]);
 
@@ -1029,6 +1055,11 @@ async function fillCode(kind: "sms" | "email", args: unknown, d: Deps, c: CodeDe
   const selector = typeof a.selector === "string" && a.selector ? a.selector : null;
   const events = Boolean(a.events);
   const since = resolveSince(a.since, c.now());
+  // A mailbox may give a message a whole-second time, which can be the time the
+  // sender wrote it. A code written right after `since` can then look up to
+  // 999 ms older. Only a stamp exactly on the start of `since`'s second gets
+  // that benefit of the doubt: a stamp with milliseconds in it was not cut.
+  const second = Math.floor(since / 1000) * 1000;
   const rawWait = typeof a.timeoutMs === "number" && Number.isFinite(a.timeoutMs) ? a.timeoutMs : CODE_WAIT_DEFAULT_MS;
   const wait = Math.min(CODE_WAIT_MAX_MS, Math.max(0, Math.floor(rawWait)));
   const promptKind = kind === "sms" ? "sms_code" : "email_code";
@@ -1048,25 +1079,47 @@ async function fillCode(kind: "sms" | "email", args: unknown, d: Deps, c: CodeDe
 
     let code: string | null = null;
     let sawMessage = false; // on any poll
+    let sawTooEarly = false; // on any poll
+    let holdUntil: number | null = null;
     const deadline = Math.min(c.now() + wait, callDeadline);
     for (;;) {
+      const polledAt = c.now(); // before the read: a slow mailbox must not count as time spent watching
       let msgs;
-      try { msgs = await src.fetchSince(since); }
+      try { msgs = await src.fetchSince(second); }
       catch (e) { return sourceFail((e as CdpError)?.code); }
+      const readAt = c.now();
       // Newest first: the first message carrying a code for this host wins.
       for (const m of msgs) {
-        if (m.at < since) continue;
-        sawMessage = true;
-        code = extractCode(m.body, host);
-        if (code) break;
+        if (m.at < second) continue;
+        const early = m.at < since;
+        const found = extractCode(m.body, host);
+        // An early code that was already typed belongs to an earlier request, and so does anything older.
+        if (early && found && c.usedCodes.has(codeKey(found))) { sawTooEarly = true; break; }
+        if (early && m.at !== second) { sawTooEarly = true; continue; }
+        if (!found) { sawMessage = true; continue; }
+        if (early) {
+          // It may still be an earlier request's code: give a newer one time to show up.
+          holdUntil ??= readAt + CODE_SAME_SECOND_HOLD_MS;
+          if (polledAt < holdUntil && readAt < deadline) break;
+        }
+        code = found;
+        break;
       }
       msgs = null;
       if (code) break;
-      // `detail` is one of two fixed words, never anything from a message.
-      if (c.now() >= deadline) return { ...fail("no_code"), detail: sawMessage ? "no_code_in_messages" : "no_message" };
+      if (readAt >= deadline) {
+        // `detail` is one of three fixed words, never anything from a message.
+        if (sawMessage) return { ...fail("no_code"), detail: "no_code_in_messages" };
+        const near = sawTooEarly || await cameJustBefore(src, second, since, deadline + CODE_NEAR_MISS_LOOK_MS - readAt);
+        return { ...fail("no_code"), detail: near ? "message_just_before_since" : "no_message" };
+      }
       await c.sleep(Math.max(0, Math.min(CODE_POLL_MS, deadline - c.now())));
     }
 
+    // Taken before the first await, so a second call running now sees it; given back if nothing was typed.
+    const key = codeKey(code);
+    c.usedCodes.set(key, (c.usedCodes.get(key) ?? 0) + 1);
+    let sent = false;
     try {
       // The field is chosen AFTER the code arrived: many pages render the
       // one-time-code box only once the code has been sent.
@@ -1074,10 +1127,23 @@ async function fillCode(kind: "sms" | "email", args: unknown, d: Deps, c: CodeDe
       if (!at.found) return notFound("no_otp_field", at);
       const sel = at.found, value = code;
       return await typeInto(at, async (type) => {
-        await type("code", (send, guard) => d.typeIntoField(send, sel, value, guard, { events, kind: "code" }));
+        await type("code", async (send, guard) => {
+          try { await d.typeIntoField(send, sel, value, guard, { events, kind: "code" }); sent = true; }
+          catch (e) {
+            // The page may hold the code even though the step failed, unless the check after it found an empty box.
+            sent = (e as MaybeTyped)?.maybeTyped === true && (e as CdpError)?.code !== "input_dropped";
+            throw e;
+          }
+        });
         return { filled: true };
       });
-    } finally { code = ""; }
+    } finally {
+      code = "";
+      // Infinity stays for good; a call that failed gives back only its own count.
+      const left = sent ? Infinity : (c.usedCodes.get(key) ?? 1) - 1;
+      if (left > 0) c.usedCodes.set(key, left);
+      else c.usedCodes.delete(key);
+    }
   }, (_cred, bound) => c.confirm(promptKind, bound));
 }
 
@@ -1281,7 +1347,8 @@ const CODE_PROPS = {
   since: {
     type: "number",
     description: "When the code was requested, in ms since epoch (Date.now()), e.g. just before clicking 'Send code'. " +
-      "Only messages at or after it count. Default: 60 s before the call; clamped to the last 10 minutes.",
+      "Only messages at or after it count, plus one stamped with the start of its own second (some mailboxes keep whole seconds only). " +
+      "detail message_just_before_since: some message, maybe unrelated, came a few seconds too early; ask for a new code, do not lower since. Default: 60 s before the call; clamped to the last 10 minutes.",
   },
   timeoutMs: { type: "number", description: `Max wait for the code in ms (default ${CODE_WAIT_DEFAULT_MS}, max ${CODE_WAIT_MAX_MS})` },
   events: EVENTS_PROP,

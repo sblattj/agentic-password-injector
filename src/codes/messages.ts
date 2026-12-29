@@ -76,7 +76,7 @@ export function messagesSource(opts: { dbPath?: string } = {}): CodeSource {
             `SELECT message.date AS date, message.text AS text, message.attributedBody AS attributedBody, handle.id AS sender
              FROM message LEFT JOIN handle ON message.handle_id = handle.ROWID
              WHERE message.is_from_me = 0 AND message.date >= ?
-             ORDER BY message.date DESC LIMIT 50`,
+             ORDER BY message.date DESC, message.ROWID DESC LIMIT 50`,
           )
           .all(unixMsToAppleNs(sinceMs)) as Row[];
         // legacy second-valued rows are tiny numbers and would fail the ns filter; also pick them up
@@ -85,7 +85,7 @@ export function messagesSource(opts: { dbPath?: string } = {}): CodeSource {
             `SELECT message.date AS date, message.text AS text, message.attributedBody AS attributedBody, handle.id AS sender
              FROM message LEFT JOIN handle ON message.handle_id = handle.ROWID
              WHERE message.is_from_me = 0 AND message.date < 1000000000000 AND message.date >= ?
-             ORDER BY message.date DESC LIMIT 50`,
+             ORDER BY message.date DESC, message.ROWID DESC LIMIT 50`,
           )
           .all(sinceMs / 1000 - APPLE_EPOCH_S) as Row[];
         const out: CodeMessage[] = [];

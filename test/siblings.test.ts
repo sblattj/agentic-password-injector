@@ -93,7 +93,7 @@ test("green: fill_credential password, fill_totp and the code tools all honour t
   const now = Date.now();
   const src: CodeSource = { kind: "sms", fetchSince: async () => [{ at: now, sender: "+15550009999", body: "Your example.com code is 731904" }] };
   const asked: string[] = [];
-  const c: CodeDeps = { sms: () => src, email: () => src, sleep: async () => {}, now: () => now, confirm: async (_k, o) => { asked.push(o); return true; } };
+  const c: CodeDeps = { usedCodes: new Map(), sms: () => src, email: () => src, sleep: async () => {}, now: () => now, confirm: async (_k, o) => { asked.push(o); return true; } };
   const k = deps({ tab, siblings });
   expect(await fillSmsCode(ARGS, k.d, c)).toEqual({ filled: true, siblingHost: "identity.example.com" });
   expect(asked).toEqual(["https://identity.example.com"]); // the dialog names where the code lands

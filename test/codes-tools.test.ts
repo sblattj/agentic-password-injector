@@ -53,6 +53,7 @@ function mk(opts: { origin?: string; msgs?: CodeMessage[] | (() => CodeMessage[]
     sms: () => src, email: () => ({ ...src, kind: "email" }),
     sleep: async (ms) => { slept += ms; t += ms; },
     now: () => t,
+    usedCodes: new Map(),
     confirm: async () => { consents++; if (opts.loaderFlip) loader = "L2"; return opts.allow ?? true; },
   };
   return { d, c, typed, get consents() { return consents; }, get fetches() { return fetches; }, get slept() { return slept; } };
@@ -130,7 +131,7 @@ test("timeoutMs is capped at 25 s", async () => {
 test("a message older than since is ignored", async () => {
   const m = mk({ msgs: [{ at: NOW - 5000, sender: SENDER, body: BODY }] });
   const r = await fillSmsCode({ ...ARGS, since: NOW - 1000, timeoutMs: 0 }, m.d, m.c);
-  expect(r).toEqual({ filled: false, reason: "no_code", detail: "no_message" });
+  expect(r).toEqual({ filled: false, reason: "no_code", detail: "message_just_before_since" });
 });
 
 test("a WebOTP line for another host is skipped", async () => {

@@ -43,6 +43,7 @@ async function run(payloads: Record<string, unknown>[], subject = "Hello from Ex
     typeIntoField: async (_s: Send, _sel: string, value: string) => { typed.push(value); },
   } as unknown as Deps;
   const c: CodeDeps = {
+    usedCodes: new Map(),
     sms: () => { throw new Error("not used"); },
     email: () => gmailSource({ tokenFile: tok, fetch: f, now: () => NOW }),
     sleep: async () => {},
