@@ -29,7 +29,7 @@ const WAITING = "Signing in with your passkey\nYour device is opening a security
 const refusedAfter = (ms: number, els: El[]) => (d: Doc, now: number) => (d.asked === "refused" && now - d.at >= ms ? els : []);
 const passkey: PageDef = { origin: IDP, path: "/common/fido/get", body: WAITING, asks: "get", els: refusedAfter(0, [link("Sign in another way", "methods")]) };
 
-function browser(over: Record<string, PageDef> = {}, o: { start?: string; breakSend?: (method: string, expr: string, n: number) => boolean; reloadMs?: number; wedged?: (method: string) => boolean; timeoutMs?: number; moves?: { at: string; to: string }; loaderId?: (id: string) => string; refuseReload?: boolean } = {}) {
+function browser(over: Record<string, PageDef> = {}, o: { start?: string; breakSend?: (method: string, expr: string, n: number) => boolean | Error; reloadMs?: number; wedged?: (method: string) => boolean; timeoutMs?: number; moves?: { at: string; to: string }; loaderId?: (id: string) => string; refuseReload?: boolean } = {}) {
   const pages: Record<string, PageDef> = { username, passkey, methods, password, signedin, approved, ...over };
   let t = 0, scripts: { id: string; source: string }[] = [], ids = 0, sends = 0, loads = 0, cap = Infinity;
   const timers: { at: number; fn: () => void }[] = [];
@@ -76,7 +76,8 @@ function browser(over: Record<string, PageDef> = {}, o: { start?: string; breakS
   const conn = () => {
     const own: string[] = [];
     const send = (async (method: string, params: any = {}) => {
-      if (o.breakSend?.(method, params.expression ?? "", ++sends)) throw new Error("connection lost");
+      const broken = o.breakSend?.(method, params.expression ?? "", ++sends);
+      if (broken) throw broken === true ? new Error("connection lost") : broken;
       if (o.wedged?.(method)) { t = Math.min(t + 15_000, Math.max(t, cap)); throw new Error("cdp_timeout"); }
       if (o.moves?.at === method) moveNow();
       if (method === "Page.getFrameTree") return { frameTree: { frame: { loaderId: o.loaderId ? o.loaderId(doc.loader) : doc.loader } } };
@@ -521,8 +522,15 @@ test("a reload the browser refuses although the tab did not move is a failure", 
   clean(b);
 });
 
+test("a refused reload is a failure when the page has no identity to compare", async () => {
+  let asked = false;
+  const b = browser({}, { start: "passkey", refuseReload: true, loaderId: (id) => (asked ? "" : id), breakSend: (m) => { asked ||= m === "Page.reload"; return false; } });
+  expect(await b.d.decline!(8_000, ["sign in another way"])).toEqual({ ok: false, reason: "passkey_decline_failed" });
+  clean(b);
+});
+
 test("a reload that was not answered is a failure even when the tab has moved: it may still land", async () => {
-  const b = browser({}, { start: "passkey", moves: { at: "Page.reload", to: "password" }, breakSend: (m) => m === "Page.reload" && !!(b.moveNow(), true) });
+  const b = browser({}, { start: "passkey", moves: { at: "Page.reload", to: "password" }, breakSend: (m) => m === "Page.reload" && (b.moveNow(), new CdpError("cdp_timeout", "Page.reload timed out")) });
   expect(await b.d.decline!(8_000, ["sign in another way"])).toEqual({ ok: false, reason: "passkey_decline_failed" });
   expect(b.page()).toBe("password");
 });
