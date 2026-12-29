@@ -340,3 +340,45 @@ test("a call that fails does not hide a call that is still typing", async () => 
   expect(await typing).toEqual({ filled: true });
   expect(typed).toEqual(["111111"]);
 });
+
+test("a code another call typed while this one was preparing the box is not typed again", async () => {
+  const usedCodes: CodeDeps["usedCodes"] = new Map();
+  let ready: () => void = () => {}, started = false;
+  const gate = new Promise<void>((r) => { ready = r; });
+  const a = world([mail(SECOND, "111111")]);
+  const b = world([mail(SECOND, "111111")]);
+  a.c.usedCodes = b.c.usedCodes = usedCodes;
+  // Like the real one: page round trips, then the guard, then the insert.
+  a.d.typeIntoField = async (_s, _sel, value, guard) => { started = true; await gate; await guard!(); typed.push(value); };
+  const slack = a.fill();
+  while (!started) await new Promise((r) => setTimeout(r, 1));
+  expect(await b.fill({ since: SECOND })).toEqual({ filled: true });
+  ready();
+  expect(await slack).toEqual(NO("message_just_before_since"));
+  expect(typed).toEqual(["111111"]);
+  expect([...usedCodes.values()]).toEqual([Infinity]);
+});
+
+test("a code another call typed, or is typing, while this one looked for the box is not typed again", async () => {
+  for (const finished of [true, false]) {
+    typed = [];
+    const usedCodes: CodeDeps["usedCodes"] = new Map();
+    let boxA: () => void = () => {}, finishB: () => void = () => {};
+    const gateA = new Promise<void>((r) => { boxA = r; }), gateB = new Promise<void>((r) => { finishB = r; });
+    const a = world([mail(SECOND, "111111")]);
+    const b = world([mail(SECOND, "111111")], { type: () => gateB });
+    a.c.usedCodes = b.c.usedCodes = usedCodes;
+    const probe = a.d.probeFields;
+    a.d.probeFields = async (...args) => { await gateA; return probe(...args); };
+    const slack = a.fill();
+    while (!usedCodes.size) await new Promise((r) => setTimeout(r, 1));
+    const other = b.fill({ since: SECOND });
+    while (!typed.length) await new Promise((r) => setTimeout(r, 1));
+    if (finished) { finishB(); await other; }
+    boxA();
+    expect(await slack).toEqual(NO("message_just_before_since"));
+    finishB();
+    expect(await other).toEqual({ filled: true });
+    expect(typed).toEqual(["111111"]);
+  }
+});

@@ -1081,6 +1081,7 @@ async function fillCode(kind: "sms" | "email", args: unknown, d: Deps, c: CodeDe
     let sawMessage = false; // on any poll
     let sawTooEarly = false; // on any poll
     let holdUntil: number | null = null;
+    let onSlack = false; // `code` came from a message stamped before `since`
     const deadline = Math.min(c.now() + wait, callDeadline);
     for (;;) {
       const polledAt = c.now(); // before the read: a slow mailbox must not count as time spent watching
@@ -1103,6 +1104,7 @@ async function fillCode(kind: "sms" | "email", args: unknown, d: Deps, c: CodeDe
           if (polledAt < holdUntil && readAt < deadline) break;
         }
         code = found;
+        onSlack = early;
         break;
       }
       msgs = null;
@@ -1120,6 +1122,7 @@ async function fillCode(kind: "sms" | "email", args: unknown, d: Deps, c: CodeDe
     const key = codeKey(code);
     c.usedCodes.set(key, (c.usedCodes.get(key) ?? 0) + 1);
     let sent = false;
+    let refused = false;
     try {
       // The field is chosen AFTER the code arrived: many pages render the
       // one-time-code box only once the code has been sent.
@@ -1128,13 +1131,23 @@ async function fillCode(kind: "sms" | "email", args: unknown, d: Deps, c: CodeDe
       const sel = at.found, value = code;
       return await typeInto(at, async (type) => {
         await type("code", async (send, guard) => {
-          try { await d.typeIntoField(send, sel, value, guard, { events, kind: "code" }); sent = true; }
+          // Another call may have typed this code, or begun to, while this one looked for the box.
+          const taken = () => onSlack && c.usedCodes.get(key) !== 1;
+          if (taken()) { refused = true; return; }
+          // Typing takes several page round trips, so ask again in the guard that runs last before the insert.
+          const last: Guard = async () => {
+            await guard();
+            if (taken()) { refused = true; throw new GateAbort("request_cancelled"); }
+          };
+          try { await d.typeIntoField(send, sel, value, last, { events, kind: "code" }); sent = true; }
           catch (e) {
+            if (refused) return;
             // The page may hold the code even though the step failed, unless the check after it found an empty box.
             sent = (e as MaybeTyped)?.maybeTyped === true && (e as CdpError)?.code !== "input_dropped";
             throw e;
           }
         });
+        if (refused) return { ...fail("no_code"), detail: "message_just_before_since" };
         return { filled: true };
       });
     } finally {
