@@ -128,6 +128,8 @@ export const NO_PASSKEY_LINKS = ["sign in another way", "other ways to sign in",
 export const DECLINE_WAIT_MS = 20_000;
 /** Time kept free for undoing a decline, at most used up when the tab stops answering. */
 export const UNDO_MS = 12_000;
+/** With less time than this left for the reload and a way out, the run ends as `timeout` instead. */
+export const MIN_DECLINE_MS = 5_000;
 /** Passkey pages declined per run; one more ends it as `passkey_page_loop`. */
 export const MAX_DECLINES = 2;
 /** Reads of a passkey page with no way out before it is declined (about 3s: its links can come late). */
@@ -294,7 +296,7 @@ export async function drive(d: DriverDeps, o: DriveOptions): Promise<DriveResult
   const declinePage = async (origin: string): Promise<DriveResult | null> => {
     if (declines >= MAX_DECLINES) return { ok: false, reason: "passkey_page_loop", origin };
     const left = deadline - d.now() - UNDO_MS;
-    if (left <= 0) return { ok: false, reason: "timeout", origin };
+    if (left < MIN_DECLINE_MS) return { ok: false, reason: "timeout", origin };
     declines++;
     leavingPasskey = true;
     d.log?.(`passkey page on ${origin} is waiting for a security window: declining it, never using a passkey`);
@@ -509,8 +511,8 @@ export async function drive(d: DriverDeps, o: DriveOptions): Promise<DriveResult
       await d.sleep(2000);
       continue;
     }
-    // Past a passkey page and the password, or already approving: "Stay signed in?" and the like are pressed again.
-    const pastPasskey = leavingPasskey && (passwordTyped > 0 || onApprove);
+    // Past a passkey page and the password or code, or already approving: "Stay signed in?" and the like are pressed again.
+    const pastPasskey = leavingPasskey && (passwordTyped > 0 || codeTyped > 0 || onApprove);
     if (s.kind === "button" && s.button && (!walking || pastPasskey)) {
       const allowed = onSignin ? SIGNIN_BUTTONS : APPROVE_BUTTONS;
       if (allowed.includes(s.button)) {

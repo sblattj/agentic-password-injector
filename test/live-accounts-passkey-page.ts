@@ -91,6 +91,20 @@ try {
   check("none: ends with a clear reason in time", !none.r.ok && none.r.reason === "passkey_page_no_way_out" && none.s < 45 && none.sent === 0 && none.armed === false, none);
   const again = await signIn("again");
   check("again: stops instead of looping", !again.r.ok && again.r.reason === "passkey_page_loop" && again.s < 60 && again.sent === 0 && again.armed === false, again);
+  // The decline names the page it means to load again; the browser must refuse when the tab has moved on.
+  const tab = await fetch(`${BASE}/json/new?about:blank`, { method: "PUT" }).then((x) => x.json() as any);
+  const tied = await withConn(tab.webSocketDebuggerUrl, async (s) => {
+    const id = async () => (await s("Page.getFrameTree")).frameTree.frame.loaderId as string;
+    const was = await id();
+    const other = await s("Page.reload", { loaderId: "0".repeat(32) }).then(() => "reloaded", () => "refused");
+    await Bun.sleep(500);
+    const kept = (await id()) === was;
+    const own = await s("Page.reload", { loaderId: was }).then(() => "reloaded", () => "refused");
+    for (let i = 0; i < 40 && (await id().catch(() => was)) === was; i++) await Bun.sleep(100);
+    return { other, kept, own, fresh: (await id()) !== was };
+  });
+  await fetch(`${BASE}/json/close/${tab.id}`);
+  check("a reload meant for another page is refused, one for this page runs", tied.other === "refused" && tied.kept && tied.own === "reloaded" && tied.fresh, tied);
 } catch (e) { check("the script ran to its end", false, String(e)); } finally {
   console.log(failed ? `FAILED ${failed}` : "ALL CHECKS PASS");
   browser.kill(); await browser.exited; server.stop(true);

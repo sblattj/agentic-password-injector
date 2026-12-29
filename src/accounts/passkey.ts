@@ -87,7 +87,7 @@ export async function declinePasskey(onTab: OnTab, origins: string[], waitMs: nu
         await send("Page.enable", {});
         script = (await send<{ identifier?: string }>("Page.addScriptToEvaluateOnNewDocument", { source: refuseExpr(origins) }))?.identifier ?? "";
         if (!old || !script) return { ok: false, reason: "passkey_decline_failed" };
-        await send("Page.reload", {});
+        await send("Page.reload", { loaderId: old }); // refused by the browser when the tab has moved on since: that page is not ours to reload
         let landedAt: number | undefined;
         for (;;) {
           try {

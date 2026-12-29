@@ -43,6 +43,17 @@ export function pageDeps(onTab: OnTab, at: { signinOrigin: string; signinAltOrig
   };
 }
 
+/** Between the driver's end and closing the browser: say what a failed run stopped on, let the CLI finish. */
+export async function afterDrive<T>(res: DriveResult, describe: () => Promise<string>, exit: () => Promise<T>, log: (s: string) => void): Promise<T | undefined> {
+  // The page may still refuse passkeys: close the browser now, look at nothing more.
+  if (!res.ok && res.reason === "passkey_decline_not_undone") return undefined;
+  if (!res.ok && /^(stuck_on_|passkey_)/.test(res.reason)) {
+    const seen = await describe().catch(() => "");
+    if (seen) log(`page it stopped on: ${seen}`);
+  }
+  return exit();
+}
+
 /** A non-pinned account may not share a HOME with a pinned one, or with the real HOME. */
 export function homeConflict(r: Registry, name: string): string | null {
   const a = r.accounts[name]!;
@@ -111,13 +122,7 @@ export async function loginAccount(r: Registry, name: string, o: LoginOptions): 
       onPush: (n) => { if (n) reportNumber(n, o.log); },
     }, { ...at, approveOrigins, timeoutMs: timeoutS * 1000, pushWaitMs: pushWaitMs(), hasTotp: await keychainHasTotp(l.credential), expectUser: expect });
 
-    // The page may still refuse passkeys: close the browser now, look at nothing more.
-    if (!res.ok && res.reason === "passkey_decline_not_undone") return res;
-    if (!res.ok && /^(stuck_on_|passkey_)/.test(res.reason)) {
-      const seen = await onTab(describePage).catch(() => "");
-      if (seen) o.log(`page it stopped on: ${seen}`);
-    }
-    const code = await Promise.race([proc.done, Bun.sleep(15_000).then(() => "pending" as const)]);
+    const code = await afterDrive(res, () => onTab(describePage), () => Promise.race([proc.done, Bun.sleep(15_000).then(() => "pending" as const)]), o.log);
     if (!res.ok) return res;
     if (code !== 0) return { ok: false, reason: `kiro-cli login exited ${code ?? `on ${proc.signal() ?? "a signal"}`}` };
   } finally {
