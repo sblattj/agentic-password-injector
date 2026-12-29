@@ -22,7 +22,7 @@ const USAGE = `apinj-sibling-hosts: let a saved login also fill on named hosts o
   --keychain FILE   use that keychain file instead of the default search list
 `;
 
-export function run(argv: string[], io: TotpIo = {}, out: (s: string) => void = (s) => { process.stdout.write(s + "\n"); }, err: (s: string) => void = (s) => { process.stderr.write(s + "\n"); }): number {
+export async function run(argv: string[], io: TotpIo = {}, out: (s: string) => void = (s) => { process.stdout.write(s + "\n"); }, err: (s: string) => void = (s) => { process.stderr.write(s + "\n"); }): Promise<number> {
   const args = [...argv];
   const k = args.indexOf("--keychain");
   if (k >= 0) {
@@ -42,17 +42,17 @@ export function run(argv: string[], io: TotpIo = {}, out: (s: string) => void = 
       const c = checkSiblingList(origin, hosts);
       if (!c.ok) { err(`refused: ${c.reason}${c.entry !== undefined ? ` (${c.entry})` : ""}`); return 1; }
       if (c.hosts.length === 0) { err("refused: nothing to store (every host is the saved host itself)"); return 1; }
-      const stored = keychainStoreSiblingHosts(origin, c.hosts, io);
+      const stored = await keychainStoreSiblingHosts(origin, c.hosts, io);
       out(`stored ${origin} hosts=${stored.join(",")}`);
       return 0;
     }
     if (verb === "show") {
-      const listed = checkSiblingList(origin, keychainSiblingHosts(origin, io));
+      const listed = checkSiblingList(origin, await keychainSiblingHosts(origin, io));
       out(listed.ok ? `${origin} hosts=${listed.hosts.join(",")}` : `${origin} (stored list fails the checks: ${listed.reason})`);
       return 0;
     }
     if (verb === "clear") {
-      out(keychainClearSiblingHosts(origin, io) ? `cleared ${origin}` : `no list for ${origin}`);
+      out((await keychainClearSiblingHosts(origin, io)) ? `cleared ${origin}` : `no list for ${origin}`);
       return 0;
     }
   } catch (e) {
@@ -63,4 +63,4 @@ export function run(argv: string[], io: TotpIo = {}, out: (s: string) => void = 
   return 2;
 }
 
-if (import.meta.main) process.exit(run(process.argv.slice(2)));
+if (import.meta.main) process.exit(await run(process.argv.slice(2)));

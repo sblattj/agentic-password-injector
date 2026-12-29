@@ -84,7 +84,7 @@ test("keychainSecret reads attributes without -g and without -w", async () => {
 test("the password is read with -w only when getSecret() is called", async () => {
   const cred = await keychainLookup("example");
   expect(passwordReads()).toEqual([]);
-  expect(cred!.getSecret()).toBe(STUB_SECRET);
+  expect(await cred!.getSecret()).toBe(STUB_SECRET);
   const reads = passwordReads();
   expect(reads.length).toBe(1);
   expect(reads[0]).toContain("-w");

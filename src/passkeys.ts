@@ -26,8 +26,8 @@ import { passkeyLookup, passkeyStore, type PasskeyEntry, type PasskeyRecord } fr
 // never raises a window itself; a hidden tab is refused with `tab_not_visible`.
 
 export interface PasskeyDeps extends GateDeps {
-  lookup: (name: string) => PasskeyEntry | null;
-  store: (name: string, origin: string, rec: PasskeyRecord, opts: { replace?: { rpId: string } }) => void;
+  lookup: (name: string) => PasskeyEntry | null | Promise<PasskeyEntry | null>;
+  store: (name: string, origin: string, rec: PasskeyRecord, opts: { replace?: { rpId: string } }) => void | Promise<void>;
   /** `startOrigin`: set when the ceremony starts on another origin than the one it binds to (a hand-off). */
   confirm: (kind: PromptKind, origin: string, name: string, startOrigin?: string) => Promise<boolean | ConsentOutcome>;
   sleep: (ms: number) => Promise<void>;
@@ -203,7 +203,7 @@ export async function passkeyRegister(args: unknown, d: PasskeyDeps = REAL_PASSK
   const callDeadline = d.now() + Math.max(wait, consentTimeoutS() * 1000);
 
   let existing: PasskeyEntry | null;
-  try { existing = d.lookup(name); } catch (e) { return no(refuseOr(e, "vault_error")); }
+  try { existing = await d.lookup(name); } catch (e) { return no(refuseOr(e, "vault_error")); }
   if (existing && a.replace !== true) return no("exists");
 
   let saved: PasskeyRecord | null = null;
@@ -229,7 +229,7 @@ export async function passkeyRegister(args: unknown, d: PasskeyDeps = REAL_PASSK
             const fits = [origin, ...seen(), live].find((o) => o && normalizeSaveOrigin(o) && rpIdFits(o, c.rpId!));
             boundTo = fits ? normalizeSaveOrigin(fits)! : `https://${c.rpId!.toLowerCase()}`;
             const rec = toRecord(c);
-            d.store(name, boundTo, rec, existing ? { replace: { rpId: existing.rpId } } : {});
+            await d.store(name, boundTo, rec, existing ? { replace: { rpId: existing.rpId } } : {});
             saved = rec;
             return { filled: true };
           }
@@ -288,7 +288,7 @@ export async function passkeyLogin(args: unknown, d: PasskeyDeps = REAL_PASSKEY_
   const callDeadline = d.now() + Math.max(wait, consentTimeoutS() * 1000);
 
   let entry: PasskeyEntry | null;
-  try { entry = d.lookup(name); } catch (e) { return no(refuseOr(e, "vault_error")); }
+  try { entry = await d.lookup(name); } catch (e) { return no(refuseOr(e, "vault_error")); }
   if (!entry) return no("not_found");
   const origin = entry.origin;
   if (!origin) return no("no_origin_binding");
@@ -300,7 +300,7 @@ export async function passkeyLogin(args: unknown, d: PasskeyDeps = REAL_PASSKEY_
     try {
       if (!(await tabVisible(send))) return fail("tab_not_visible");
       // The private key is decrypted only here: past the origin gate, past consent.
-      let rec: PasskeyRecord | null = found.getRecord();
+      let rec: PasskeyRecord | null = await found.getRecord();
       if (!rpIdFits(origin, rec.rpId)) return fail("origin_mismatch");
       const { credentialId, rpId, signCount: before } = rec;
       return await withAuthenticator(send, async (authId) => {
@@ -322,7 +322,7 @@ export async function passkeyLogin(args: unknown, d: PasskeyDeps = REAL_PASSKEY_
           const c = (await credentials(send, authId)).find((x) => x.credentialId === credentialId);
           if (c && c.signCount > before) {
             // Persist the counter: a relying party may reject a count that goes backwards.
-            try { d.store(name, origin, { ...keep, rpId, signCount: c.signCount }, { replace: { rpId } }); }
+            try { await d.store(name, origin, { ...keep, rpId, signCount: c.signCount }, { replace: { rpId } }); }
             catch { warning = "sign_count_not_saved"; }
             return { filled: true };
           }

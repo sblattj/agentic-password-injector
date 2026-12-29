@@ -1,14 +1,15 @@
 import { Database } from "bun:sqlite";
-import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
+import { copyFile } from "node:fs/promises";
 import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
 import { decryptChromium } from "./decrypt.ts";
+import { execSecurity, oneAtATime } from "./store.ts";
 import { CdpError } from "../cdp.ts";
 import { PUBLIC_SUFFIXES as SUFFIXES } from "../domain.ts";
 export interface Cred {
   origin: string; username: string;
-  /** Sync for the browser stores and the Keychain; async for Bitwarden (an HTTP call). Callers always await it. */
+  /** Usually async (a `security` run, or an HTTP call for Bitwarden). Callers always await it. */
   getSecret: () => string | Promise<string>;
   /** Set by backends that know it from list metadata (Bitwarden). Absent = ask the Keychain. */
   hasTotp?: boolean;
@@ -42,8 +43,8 @@ export const ARC: BrowserProfile = {
   loginDataPath: "Library/Application Support/Arc/User Data/Default/Login Data",
   keychainService: "Arc Safe Storage",
 };
-function keychainSecret(p: BrowserProfile): string {
-  try { return execFileSync("security", ["find-generic-password", "-s", p.keychainService, "-w"], { encoding: "utf8" }).trim(); }
+async function keychainSecret(p: BrowserProfile): Promise<string> {
+  try { return (await oneAtATime(p.keychainService, () => execSecurity(["find-generic-password", "-s", p.keychainService, "-w"]))).trim(); }
   catch { throw new CdpError("vault_locked", `${p.keychainService} key unreadable, grant Keychain access`); }
 }
 // Multi-label public suffixes, single-sourced in src/domain.ts (the list itself
@@ -104,20 +105,20 @@ export function classifyCopyError(e: unknown): "missing" | "denied" {
 }
 
 export interface ArcIo {
-  copy?: (src: string, dest: string) => void;
+  copy?: (src: string, dest: string) => void | Promise<void>;
   /** Test seam: replaces the Keychain read of the browser's encryption key. */
-  keySecret?: (p: BrowserProfile) => string;
+  keySecret?: (p: BrowserProfile) => string | Promise<string>;
 }
 export type BrowserIo = ArcIo;
 
 /** Read saved logins from any Chromium-family browser described by `profile`. */
 export async function chromiumLookup(profile: BrowserProfile, domain: string, io: BrowserIo = {}, opts: { name?: string } = {}): Promise<Cred | null> {
-  const copy = io.copy ?? copyFileSync;
+  const copy = io.copy ?? copyFile;
   const src = join(homedir(), profile.loginDataPath);
   const dir = mkdtempSync(join(tmpdir(), "apinj-"));
   const tmp = join(dir, "Login Data");
   try {
-    try { copy(src, tmp); }
+    try { await copy(src, tmp); }
     catch (e) {
       if (classifyCopyError(e) === "missing") return null; // genuine miss
       throw new CdpError("vault_locked", `${profile.name} Login Data unreadable, grant Full Disk Access`);
@@ -137,7 +138,7 @@ export async function chromiumLookup(profile: BrowserProfile, domain: string, io
       try { return hostMatches(new URL(r.origin_url).hostname, domain); } catch { return false; }
     });
     if (!row) return null;
-    return { origin: new URL(row.origin_url).origin, username: row.username_value, getSecret: () => decryptChromium(Buffer.from(row.password_value), (io.keySecret ?? keychainSecret)(profile)) };
+    return { origin: new URL(row.origin_url).origin, username: row.username_value, getSecret: async () => decryptChromium(Buffer.from(row.password_value), await (io.keySecret ?? keychainSecret)(profile)) };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

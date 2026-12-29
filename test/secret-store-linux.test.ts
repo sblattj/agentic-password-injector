@@ -41,18 +41,18 @@ afterAll(() => {
 
 describe.skipIf(!linux)("Linux default secret store (no Keychain)", () => {
   test("save_credential's write, then login's lookup and lazy read, round-trip", async () => {
-    expect(keychainExisting("mybank")).toBe(null);
-    keychainStore({ name: "mybank", origin: "https://auth.mybank.example", username: "alice", password: "pw-1 with space" });
-    expect(keychainExisting("mybank")).toEqual({ account: "alice" });
+    expect(await keychainExisting("mybank")).toBe(null);
+    await keychainStore({ name: "mybank", origin: "https://auth.mybank.example", username: "alice", password: "pw-1 with space" });
+    expect(await keychainExisting("mybank")).toEqual({ account: "alice" });
     const c = await keychainLookup("mybank");
     expect(c?.username).toBe("alice");
     expect(c?.origin).toBe("https://auth.mybank.example");
-    expect(c?.getSecret()).toBe("pw-1 with space");
+    expect(await c?.getSecret()).toBe("pw-1 with space");
   });
 
-  test("the store file holds no plaintext secret and is private to the user", () => {
-    keychainStore({ name: "mybank", origin: "https://auth.mybank.example", username: "alice", password: "zebra-unique-pw-77" });
-    keychainStoreTotp({ name: "mybank", account: "alice", origin: "https://auth.mybank.example", seed: "JBSWY3DPEHPK3PXPJBSWY3DP" });
+  test("the store file holds no plaintext secret and is private to the user", async () => {
+    await keychainStore({ name: "mybank", origin: "https://auth.mybank.example", username: "alice", password: "zebra-unique-pw-77" });
+    await keychainStoreTotp({ name: "mybank", account: "alice", origin: "https://auth.mybank.example", seed: "JBSWY3DPEHPK3PXPJBSWY3DP" });
     const raw = readFileSync(file, "utf8");
     expect(raw.includes("zebra-unique-pw-77")).toBe(false);
     expect(raw.includes("JBSWY3DPEHPK3PXPJBSWY3DP")).toBe(false);
@@ -60,72 +60,72 @@ describe.skipIf(!linux)("Linux default secret store (no Keychain)", () => {
   });
 
   test("replacing under the same and under a different account keeps one live entry", async () => {
-    keychainStore({ name: "site", origin: "https://a.example", username: "alice", password: "one" });
-    keychainStore({ name: "site", origin: "https://a.example", username: "alice", password: "two" }, { replace: { account: "alice" } });
-    expect((await keychainLookup("site"))?.getSecret()).toBe("two");
-    keychainStore({ name: "site", origin: "https://a.example", username: "bob", password: "three" }, { replace: { account: "alice" } });
+    await keychainStore({ name: "site", origin: "https://a.example", username: "alice", password: "one" });
+    await keychainStore({ name: "site", origin: "https://a.example", username: "alice", password: "two" }, { replace: { account: "alice" } });
+    expect(await (await keychainLookup("site"))?.getSecret()).toBe("two");
+    await keychainStore({ name: "site", origin: "https://a.example", username: "bob", password: "three" }, { replace: { account: "alice" } });
     const c = await keychainLookup("site");
     expect(c?.username).toBe("bob");
-    expect(c?.getSecret()).toBe("three");
+    expect(await c?.getSecret()).toBe("three");
   });
 
   test("a named secret reads its flags from the comment", async () => {
-    keychainStore({ name: "ssn", origin: "https://forms.example", username: "me", password: "123-45-6789" });
+    await keychainStore({ name: "ssn", origin: "https://forms.example", username: "me", password: "123-45-6789" });
     const s = await keychainSecret("ssn");
     expect(s?.origin).toBe("https://forms.example");
-    expect(s?.getSecret()).toBe("123-45-6789");
+    expect(await s?.getSecret()).toBe("123-45-6789");
   });
 
-  test("TOTP seeds: save_totp's write, has_totp, alias lookup, seed and fill origins", () => {
-    expect(keychainHasTotp("github-alice")).toBe(false);
-    keychainStoreTotp({
+  test("TOTP seeds: save_totp's write, has_totp, alias lookup, seed and fill origins", async () => {
+    expect(await keychainHasTotp("github-alice")).toBe(false);
+    await keychainStoreTotp({
       name: "github-alice", account: "alice", origin: "https://github.com",
       seed: "JBSWY3DPEHPK3PXPJBSWY3DP", fill: ["https://verify.github.com"],
     });
-    expect(keychainHasTotp("github-alice")).toBe(true);
-    expect(keychainTotpName("github.com", "alice")).toBe("github-alice");
-    expect(keychainTotpName("github.com", "bob")).toBe(null);
-    expect(keychainTotpSeed("github-alice")).toBe("JBSWY3DPEHPK3PXPJBSWY3DP");
-    expect(keychainTotpEntry("github-alice")).toEqual({ origin: "https://github.com", fill: ["https://verify.github.com"] });
+    expect(await keychainHasTotp("github-alice")).toBe(true);
+    expect(await keychainTotpName("github.com", "alice")).toBe("github-alice");
+    expect(await keychainTotpName("github.com", "bob")).toBe(null);
+    expect(await keychainTotpSeed("github-alice")).toBe("JBSWY3DPEHPK3PXPJBSWY3DP");
+    expect(await keychainTotpEntry("github-alice")).toEqual({ origin: "https://github.com", fill: ["https://verify.github.com"] });
     // No replace path for a seed: a second write of the same entry is refused.
-    expect(() => keychainStoreTotp({ name: "github-alice", account: "alice", origin: "https://github.com", seed: "KRSXG5CTMVRXEZLUKRSXG5CT" }))
+    await expect(keychainStoreTotp({ name: "github-alice", account: "alice", origin: "https://github.com", seed: "KRSXG5CTMVRXEZLUKRSXG5CT" })).rejects
       .toThrow();
-    expect(keychainTotpSeed("github-alice")).toBe("JBSWY3DPEHPK3PXPJBSWY3DP");
+    expect(await keychainTotpSeed("github-alice")).toBe("JBSWY3DPEHPK3PXPJBSWY3DP");
   });
 
-  test("sibling hosts and code-only entries", () => {
-    expect(keychainStoreSiblingHosts("https://online.example.com", ["www.example.com"])).toEqual(["www.example.com"]);
-    expect(keychainSiblingHosts("https://online.example.com")).toEqual(["www.example.com"]);
-    expect(keychainClearSiblingHosts("https://online.example.com")).toBe(true);
-    expect(keychainSiblingHosts("https://online.example.com")).toEqual([]);
+  test("sibling hosts and code-only entries", async () => {
+    expect(await keychainStoreSiblingHosts("https://online.example.com", ["www.example.com"])).toEqual(["www.example.com"]);
+    expect(await keychainSiblingHosts("https://online.example.com")).toEqual(["www.example.com"]);
+    expect(await keychainClearSiblingHosts("https://online.example.com")).toBe(true);
+    expect(await keychainSiblingHosts("https://online.example.com")).toEqual([]);
 
-    keychainStoreCodeOnly({ name: "mailsite", origin: "https://www.mail.example", username: "alice" });
-    expect(keychainCodeOnlyEntry("mailsite")).toEqual({ codeOnly: true, origin: "https://www.mail.example", account: "alice" });
-    expect(keychainClearCodeOnly("mailsite")).toBe(true);
-    expect(keychainCodeOnlyEntry("mailsite")).toBe(null);
+    await keychainStoreCodeOnly({ name: "mailsite", origin: "https://www.mail.example", username: "alice" });
+    expect(await keychainCodeOnlyEntry("mailsite")).toEqual({ codeOnly: true, origin: "https://www.mail.example", account: "alice" });
+    expect(await keychainClearCodeOnly("mailsite")).toBe(true);
+    expect(await keychainCodeOnlyEntry("mailsite")).toBe(null);
   });
 
-  test("passkeys round-trip", () => {
+  test("passkeys round-trip", async () => {
     const rec = { credentialId: "AAEC", rpId: "example.com", privateKey: "MIGHAgEA", userHandle: "", signCount: 0 };
-    passkeyStore("ex", "https://example.com", rec);
-    const e = passkeyLookup("ex");
+    await passkeyStore("ex", "https://example.com", rec);
+    const e = await passkeyLookup("ex");
     expect(e?.origin).toBe("https://example.com");
     expect(e?.rpId).toBe("example.com");
-    expect(e?.getRecord()).toEqual(rec);
+    expect(await e?.getRecord()).toEqual(rec);
   });
 
   test("login's resolver finds the stored credential with no browser installed", async () => {
-    keychainStore({ name: "mybank", origin: "https://auth.mybank.example", username: "alice", password: "pw" });
+    await keychainStore({ name: "mybank", origin: "https://auth.mybank.example", username: "alice", password: "pw" });
     const r = await resolveCredentialWith(productionBackends([]), "auth.mybank.example", { name: "mybank" }, []);
     expect("cred" in r && r.cred.username).toBe("alice");
   });
 
   test("a wrong passphrase is a vault fault, never a miss, and attributes stay readable", async () => {
-    keychainStore({ name: "mybank", origin: "https://auth.mybank.example", username: "alice", password: "pw" });
+    await keychainStore({ name: "mybank", origin: "https://auth.mybank.example", username: "alice", password: "pw" });
     process.env.APINJ_STORE_PASSPHRASE = "wrong-passphrase";
     const c = await keychainLookup("mybank");
     expect(c?.username).toBe("alice");
-    expect(() => c!.getSecret()).toThrow();
-    expect(() => keychainStore({ name: "other", origin: "https://o.example", username: "o", password: "pw" })).toThrow();
+    await expect(c!.getSecret()).rejects.toThrow();
+    await expect(keychainStore({ name: "other", origin: "https://o.example", username: "o", password: "pw" })).rejects.toThrow();
   });
 });

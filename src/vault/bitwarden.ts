@@ -414,7 +414,7 @@ export function realBwIo(cfg: BwConfig): BwIo {
     server,
     kill,
     masterPassword: async () => {
-      const pw = keychainBwMasterPassword(cfg.passwordEntry);
+      const pw = await keychainBwMasterPassword(cfg.passwordEntry);
       if (pw === null) throw new CdpError("vault_locked", "bitwarden: master password entry not found");
       return pw;
     },

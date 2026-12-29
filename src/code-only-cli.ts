@@ -34,7 +34,7 @@ const USAGE = `apinj-code-only: save a sign-in that uses an emailed or texted co
 
 const HAS_PASSWORD = (name: string) => `refused: has_password (apinj:${name} holds a real login; it is left alone)`;
 
-export function run(argv: string[], io: TotpIo = {}, out: (s: string) => void = (s) => { process.stdout.write(s + "\n"); }, err: (s: string) => void = (s) => { process.stderr.write(s + "\n"); }): number {
+export async function run(argv: string[], io: TotpIo = {}, out: (s: string) => void = (s) => { process.stdout.write(s + "\n"); }, err: (s: string) => void = (s) => { process.stderr.write(s + "\n"); }): Promise<number> {
   const args = [...argv];
   const k = args.indexOf("--keychain");
   if (k >= 0) {
@@ -54,18 +54,18 @@ export function run(argv: string[], io: TotpIo = {}, out: (s: string) => void = 
       const origin = normalizeSaveOrigin(rawOrigin);
       if (!origin) { err("refused: bad_origin (want https://host)"); return 2; }
       if (!username || !isStorableUsername(username)) { err("refused: bad_username (1-128 printable ASCII, no quotes or backslashes)"); return 2; }
-      keychainStoreCodeOnly({ name, origin, username }, { replace }, io);
+      await keychainStoreCodeOnly({ name, origin, username }, { replace }, io);
       out(`stored apinj:${name} code-only ${origin} ${username}`);
       return 0;
     }
     if (verb === "show") {
-      const e = keychainCodeOnlyEntry(name, io);
+      const e = await keychainCodeOnlyEntry(name, io);
       if (!e) { out(`no entry apinj:${name}`); return 1; }
       out(e.codeOnly ? `apinj:${name} code-only ${e.origin} ${e.account ?? ""}`.trimEnd() : `apinj:${name} is a login (not code-only)`);
       return 0;
     }
     if (verb === "clear") {
-      out(keychainClearCodeOnly(name, io) ? `cleared apinj:${name}` : `no entry apinj:${name}`);
+      out((await keychainClearCodeOnly(name, io)) ? `cleared apinj:${name}` : `no entry apinj:${name}`);
       return 0;
     }
   } catch (e) {
@@ -79,4 +79,4 @@ export function run(argv: string[], io: TotpIo = {}, out: (s: string) => void = 
   return 2;
 }
 
-if (import.meta.main) process.exit(run(process.argv.slice(2)));
+if (import.meta.main) process.exit(await run(process.argv.slice(2)));

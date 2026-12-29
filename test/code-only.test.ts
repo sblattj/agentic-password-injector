@@ -177,38 +177,38 @@ const run = (args: string[]) => execFileSync("security", [...args, kc], { encodi
 
 test.if(isMac)("keychain round trip: store code-only, look it up, no password ever readable", async () => {
   const io = { keychain: kc, run };
-  keychainStoreCodeOnly({ name: "rt.example", origin: SAVED, username: "alice@example.com" }, {}, io);
-  expect(keychainCodeOnlyEntry("rt.example", io)).toEqual({ codeOnly: true, origin: SAVED, account: "alice@example.com" });
+  await keychainStoreCodeOnly({ name: "rt.example", origin: SAVED, username: "alice@example.com" }, {}, io);
+  expect(await keychainCodeOnlyEntry("rt.example", io)).toEqual({ codeOnly: true, origin: SAVED, account: "alice@example.com" });
   const cred = await keychainLookup("rt.example", { run });
   expect(cred).toMatchObject({ origin: SAVED, username: "alice@example.com", codeOnly: true });
   expect(() => cred!.getSecret()).toThrow();
 });
 
-test.if(isMac)("CLI: set/show/clear; refuses to overwrite or delete a real login; replace needs --replace", () => {
+test.if(isMac)("CLI: set/show/clear; refuses to overwrite or delete a real login; replace needs --replace", async () => {
   const out: string[] = [], err: string[] = [];
   const c = (a: string[]) => cli([...a, "--keychain", kc], { run }, (s) => out.push(s), (s) => err.push(s));
   // A real login under the same name: never clobbered, never deleted.
   execFileSync("security", ["add-generic-password", "-s", "apinj:bank.example", "-a", "bob", "-j", "https://bank.example.com", "-w", "pw", kc]);
-  expect(c(["set", "bank.example", "https://bank.example.com", "bob", "--replace"])).toBe(1);
+  expect(await c(["set", "bank.example", "https://bank.example.com", "bob", "--replace"])).toBe(1);
   expect(err.pop()).toBe("refused: has_password (apinj:bank.example holds a real login; it is left alone)");
-  expect(c(["clear", "bank.example"])).toBe(1);
+  expect(await c(["clear", "bank.example"])).toBe(1);
   expect(err.pop()).toBe("refused: has_password (apinj:bank.example holds a real login; it is left alone)");
   expect(run(["find-generic-password", "-s", "apinj:bank.example", "-w"]).trim()).toBe("pw");
 
-  expect(c(["set", "Bad Name", SAVED, "alice@example.com"])).toBe(2);
-  expect(c(["set", "cli.example", "http://www.example.com", "alice@example.com"])).toBe(2);
-  expect(c(["set", "cli.example", SAVED, "a\"b"])).toBe(2);
+  expect(await c(["set", "Bad Name", SAVED, "alice@example.com"])).toBe(2);
+  expect(await c(["set", "cli.example", "http://www.example.com", "alice@example.com"])).toBe(2);
+  expect(await c(["set", "cli.example", SAVED, "a\"b"])).toBe(2);
 
-  expect(c(["set", "cli.example", SAVED, "alice@example.com"])).toBe(0);
+  expect(await c(["set", "cli.example", SAVED, "alice@example.com"])).toBe(0);
   expect(out.pop()).toBe("stored apinj:cli.example code-only https://www.example.com alice@example.com");
-  expect(c(["set", "cli.example", SAVED, "carol@example.com"])).toBe(1);
+  expect(await c(["set", "cli.example", SAVED, "carol@example.com"])).toBe(1);
   expect(err.pop()).toBe("refused: exists (pass --replace to overwrite)");
-  expect(c(["set", "cli.example", SAVED, "carol@example.com", "--replace"])).toBe(0);
-  expect(c(["show", "cli.example"])).toBe(0);
+  expect(await c(["set", "cli.example", SAVED, "carol@example.com", "--replace"])).toBe(0);
+  expect(await c(["show", "cli.example"])).toBe(0);
   expect(out.pop()).toBe("apinj:cli.example code-only https://www.example.com carol@example.com");
   // Exactly one item under the service after a different-account replace.
   expect(run(["find-generic-password", "-s", "apinj:cli.example"])).toContain("carol@example.com");
-  expect(c(["clear", "cli.example"])).toBe(0);
+  expect(await c(["clear", "cli.example"])).toBe(0);
   expect(out.pop()).toBe("cleared apinj:cli.example");
-  expect(keychainCodeOnlyEntry("cli.example", { keychain: kc, run })).toBe(null);
+  expect(await keychainCodeOnlyEntry("cli.example", { keychain: kc, run })).toBe(null);
 });

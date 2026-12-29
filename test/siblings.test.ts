@@ -220,35 +220,35 @@ afterAll(() => {
 });
 const run = (args: string[]) => execFileSync("security", [...args, kc], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 
-test.if(isMac)("keychain round trip: store, read attributes-only, replace, clear", () => {
+test.if(isMac)("keychain round trip: store, read attributes-only, replace, clear", async () => {
   const io = { keychain: kc, run };
-  expect(keychainSiblingHosts(SAVED, io)).toEqual([]);
-  expect(keychainStoreSiblingHosts(SAVED, ["www.example.com", "login.example.com"], io)).toEqual(["www.example.com", "login.example.com"]);
-  expect(keychainSiblingHosts(SAVED, io)).toEqual(["www.example.com", "login.example.com"]);
-  keychainStoreSiblingHosts(SAVED, ["identity.example.com"], io);
-  expect(keychainSiblingHosts(SAVED, io)).toEqual(["identity.example.com"]);
+  expect(await keychainSiblingHosts(SAVED, io)).toEqual([]);
+  expect(await keychainStoreSiblingHosts(SAVED, ["www.example.com", "login.example.com"], io)).toEqual(["www.example.com", "login.example.com"]);
+  expect(await keychainSiblingHosts(SAVED, io)).toEqual(["www.example.com", "login.example.com"]);
+  await keychainStoreSiblingHosts(SAVED, ["identity.example.com"], io);
+  expect(await keychainSiblingHosts(SAVED, io)).toEqual(["identity.example.com"]);
   // Keyed by saved host: another credential's origin sees nothing.
-  expect(keychainSiblingHosts("https://members.example.com", io)).toEqual([]);
-  expect(() => keychainStoreSiblingHosts(SAVED, ["www.evil.test"], io)).toThrow();
-  expect(keychainSiblingHosts(SAVED, io)).toEqual(["identity.example.com"]);
-  expect(keychainClearSiblingHosts(SAVED, io)).toBe(true);
-  expect(keychainSiblingHosts(SAVED, io)).toEqual([]);
+  expect(await keychainSiblingHosts("https://members.example.com", io)).toEqual([]);
+  await expect(keychainStoreSiblingHosts(SAVED, ["www.evil.test"], io)).rejects.toThrow();
+  expect(await keychainSiblingHosts(SAVED, io)).toEqual(["identity.example.com"]);
+  expect(await keychainClearSiblingHosts(SAVED, io)).toBe(true);
+  expect(await keychainSiblingHosts(SAVED, io)).toEqual([]);
 });
 
-test.if(isMac)("CLI: set refuses another registrable domain and writes nothing; set/show/clear work", () => {
+test.if(isMac)("CLI: set refuses another registrable domain and writes nothing; set/show/clear work", async () => {
   const out: string[] = [], err: string[] = [];
   const io = { run };
   const c = (a: string[]) => cli([...a, "--keychain", kc], io, (s) => out.push(s), (s) => err.push(s));
-  expect(c(["set", SAVED, "www.example.com", "www.evil.test"])).toBe(1);
+  expect(await c(["set", SAVED, "www.example.com", "www.evil.test"])).toBe(1);
   expect(err.pop()).toBe("refused: other_registrable_domain (www.evil.test)");
-  expect(keychainSiblingHosts(SAVED, { keychain: kc, run })).toEqual([]);
-  expect(c(["set", "https://bank.co.uk", "other.co.uk"])).toBe(1);
-  expect(c(["set", SAVED, "*.example.com"])).toBe(1);
-  expect(c(["set", SAVED, "www.example.com"])).toBe(0);
+  expect(await keychainSiblingHosts(SAVED, { keychain: kc, run })).toEqual([]);
+  expect(await c(["set", "https://bank.co.uk", "other.co.uk"])).toBe(1);
+  expect(await c(["set", SAVED, "*.example.com"])).toBe(1);
+  expect(await c(["set", SAVED, "www.example.com"])).toBe(0);
   expect(out.pop()).toBe("stored https://online.example.com hosts=www.example.com");
-  expect(c(["show", SAVED])).toBe(0);
+  expect(await c(["show", SAVED])).toBe(0);
   expect(out.pop()).toBe("https://online.example.com hosts=www.example.com");
-  expect(c(["clear", SAVED])).toBe(0);
+  expect(await c(["clear", SAVED])).toBe(0);
   expect(out.pop()).toBe("cleared https://online.example.com");
 });
 

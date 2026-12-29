@@ -35,6 +35,9 @@ export const TOOLS: Record<string, (args: unknown) => Promise<unknown>> = {};
 // ── Injected dependencies ────────────────────────────────────────────────────
 // Every side-effecting collaborator goes through this record so the security
 // gate can be tested without a live browser, a live vault, or a real dialog.
+/** A vault read: async in production, plain values from test doubles. Callers always await it. */
+type Awaitable<T> = T | Promise<T>;
+
 export interface Deps {
   resolveCredential: (domain: string, opts: { name?: string }) => Promise<Resolved>;
   resolveTarget: (tabId: string) => Promise<{ wsUrl: string; url: string }>;
@@ -57,30 +60,30 @@ export interface Deps {
   /** The resolved field's type and visibility. Never its value. */
   inspectField: (send: Send, selector: string) => Promise<{ type: string; visible: boolean; textBox?: boolean } | null>;
   totpCode: (seed: string) => string;
-  keychainHasTotp: (name: string) => boolean;
-  keychainTotpSeed: (name: string) => string | null;
+  keychainHasTotp: (name: string) => Awaitable<boolean>;
+  keychainTotpSeed: (name: string) => Awaitable<string | null>;
   /**
    * The `apinj-totp:<name>` entry's STORED fill-origin mapping (issue #10):
    * attributes only. Optional so older test doubles keep the old behaviour.
    */
-  keychainTotpEntry?: (name: string) => { origin: string; fill: string[] } | null;
+  keychainTotpEntry?: (name: string) => Awaitable<{ origin: string; fill: string[] } | null>;
   /**
    * Issue #27: the `apinj-totp:` entry name that holds the seed for (domain, name):
    * the exact name first, then `<site>-<name>` aliases whose stored account is
    * `name`. Attributes only. Absent = the exact name (`name ?? domain`).
    */
-  keychainTotpName?: (domain: string, name?: string) => string | null;
+  keychainTotpName?: (domain: string, name?: string) => Awaitable<string | null>;
   /**
    * Issue #28: with no `name`, the entry holding the seed of the login the domain
    * resolved to (account must be its username, stored origin on its site).
    */
-  keychainTotpNameForLogin?: (domain: string, username: string, credOrigin: string) => string | null;
+  keychainTotpNameForLogin?: (domain: string, username: string, credOrigin: string) => Awaitable<string | null>;
   /**
    * The credential's stored sibling-host list (issue #12), keyed by its SAVED
    * origin, attributes only. Optional so older test doubles keep the old
    * behaviour; every entry is re-checked by `siblingOrigins` before use.
    */
-  siblingHosts?: (savedOrigin: string) => string[];
+  siblingHosts?: (savedOrigin: string) => Awaitable<string[]>;
   /** Where a mapped fill is logged. Defaults to stderr (the MCP server's log). */
   log?: (line: string) => void;
   /** Waits between submit checks (login's requestSubmit fallback). Defaults to a real timer. */
@@ -231,7 +234,7 @@ async function gated(
    * Runs once, after the credential resolved and before any connection; a
    * throw is a vault fault and ends the fill with its reason.
    */
-  alsoAllow: (cred: Cred) => string[] = () => [],
+  alsoAllow: (cred: Cred) => Awaitable<string[]> = () => [],
   /** Issue #15: this fill types the PASSWORD, so a code-only entry is refused. */
   opts: { needsPassword?: boolean } = {},
 ): Promise<FillResult> {
@@ -270,11 +273,11 @@ async function gated(
   let listed: string[] = [];
   let siblingFault: unknown = null;
   if (d.siblingHosts) {
-    try { listed = d.siblingHosts(savedOrigin); siblings = siblingOrigins(savedOrigin, listed); }
+    try { listed = await d.siblingHosts(savedOrigin); siblings = siblingOrigins(savedOrigin, listed); }
     catch (e) { siblingFault = e; }
   }
   let extra: string[];
-  try { extra = alsoAllow(cred); }
+  try { extra = await alsoAllow(cred); }
   catch (e) { return fail(vaultFailReason(e)); }
   const primary = [savedOrigin, ...extra];
   const isSibling = (bound: string) => !primary.some((o) => originMatches(bound, o)) && siblings.some((o) => originMatches(bound, o));
@@ -338,11 +341,11 @@ export async function listCredentials(args: unknown, d: Deps = REAL_DEPS): Promi
   // same way: a locked keychain is a status, not a crash.
   let has_totp: boolean;
   // A backend that knows it from its own metadata (Bitwarden) says so; else the Keychain.
-  try { has_totp = r.cred.hasTotp ?? (d.keychainTotpName ? totpEntryName(d, domain, name, r.cred) !== null : d.keychainHasTotp(name ?? domain)); }
+  try { has_totp = r.cred.hasTotp ?? (d.keychainTotpName ? (await totpEntryName(d, domain, name, r.cred)) !== null : await d.keychainHasTotp(name ?? domain)); }
   catch (e) { return { credentials: [], reason: vaultFailReason(e) }; }
   let sibling_hosts: string[] = [];
   if (d.siblingHosts && r.cred.origin) {
-    try { sibling_hosts = siblingOrigins(r.cred.origin, d.siblingHosts(r.cred.origin)).map((o) => new URL(o).hostname); }
+    try { sibling_hosts = siblingOrigins(r.cred.origin, await d.siblingHosts(r.cred.origin)).map((o) => new URL(o).hostname); }
     catch (e) { return { credentials: [], reason: vaultFailReason(e) }; }
   }
   return {
@@ -785,11 +788,11 @@ export async function fillTotp(args: unknown, d: Deps = REAL_DEPS): Promise<Fill
   // origin would let a steered model aim a live code at any page. A vault fault
   // here is a fault (gated returns its reason), not "no seed" or "no mapping".
   // A backend that holds the seed with the login (Bitwarden) uses neither.
-  const pickEntry = (cred: Cred): string[] => {
+  const pickEntry = async (cred: Cred): Promise<string[]> => {
     if (cred.getTotpSeed || !isValidDomain(domain)) return [];
-    if (d.keychainTotpName) entryName = totpEntryName(d, domain, name, cred) ?? entryName;
+    if (d.keychainTotpName) entryName = (await totpEntryName(d, domain, name, cred)) ?? entryName;
     if (d.keychainTotpEntry) {
-      const e = d.keychainTotpEntry(entryName);
+      const e = await d.keychainTotpEntry(entryName);
       if (e) mapped = [e.origin, ...e.fill].filter(Boolean);
     }
     return mapped;
@@ -804,7 +807,7 @@ export async function fillTotp(args: unknown, d: Deps = REAL_DEPS): Promise<Fill
     if (cred.getTotpSeed) {
       try { seed = await cred.getTotpSeed(); }
       catch (e) { return fail((e as CdpError)?.code === "bad_totp_seed" ? "bad_totp_seed" : vaultFailReason(e)); }
-    } else seed = d.keychainTotpSeed(entryName);
+    } else seed = await d.keychainTotpSeed(entryName);
     if (!seed) return fail("no_totp");
 
     const at = await findCodeBox(send, guard, bound, d, selector);
@@ -838,8 +841,8 @@ export async function fillTotp(args: unknown, d: Deps = REAL_DEPS): Promise<Fill
  * then `<site>-<name>` aliases. Issue #28: with no `name`, after the domain
  * entry misses, the resolved login's own seed, held to its account and site.
  */
-function totpEntryName(d: Deps, domain: string, name: string | undefined, cred: Cred): string | null {
-  const n = d.keychainTotpName!(domain, name);
+async function totpEntryName(d: Deps, domain: string, name: string | undefined, cred: Cred): Promise<string | null> {
+  const n = await d.keychainTotpName!(domain, name);
   if (n !== null || name !== undefined || !d.keychainTotpNameForLogin) return n;
   const origin = savedOriginFor(cred);
   return cred.username && origin ? d.keychainTotpNameForLogin(domain, cred.username, origin) : null;
@@ -947,7 +950,7 @@ export async function fillSecret(args: unknown, d: Deps = REAL_DEPS): Promise<Fi
       if (!kindText && info.type !== "password") return fail("kind_not_allowed");
 
       let value: string;
-      try { value = shape(entry.getSecret(), format); }
+      try { value = shape(await entry.getSecret(), format); }
       catch (e) {
         // A vault fault and a shape refusal are different failures and must not
         // collapse: one means "grant Keychain access", the other means "the
@@ -1185,8 +1188,8 @@ const EVENTS_PROP = {
 
 export interface SaveDeps {
   /** Attributes-only existence check. Never `-g` or `-w`. */
-  keychainExisting: (name: string) => { account: string | null } | null;
-  keychainStore: (c: NewCredential, opts: { replace?: { account: string | null } }) => void;
+  keychainExisting: (name: string) => Awaitable<{ account: string | null } | null>;
+  keychainStore: (c: NewCredential, opts: { replace?: { account: string | null } }) => Awaitable<void>;
   /** ALWAYS a real dialog: `APINJ_CONFIRM` does not apply, because only a human can type the secret. */
   promptForPassword: (origin: string, username: string, name: string) => Promise<string | null>;
 }
@@ -1216,7 +1219,7 @@ export async function saveCredential(args: unknown, d: SaveDeps = REAL_SAVE_DEPS
 
   // 2. Refuse to overwrite unless asked. Attributes only.
   let existing: { account: string | null } | null;
-  try { existing = d.keychainExisting(name); }
+  try { existing = await d.keychainExisting(name); }
   catch (e) { return no(vaultFailReason(e)); }
   if (existing && !replace) return no("exists");
 
@@ -1231,7 +1234,7 @@ export async function saveCredential(args: unknown, d: SaveDeps = REAL_SAVE_DEPS
 
   // 4. Write. Any fault is a fixed reason; the error object is never read for text.
   try {
-    d.keychainStore({ name, origin, username, password }, existing ? { replace: existing } : {});
+    await d.keychainStore({ name, origin, username, password }, existing ? { replace: existing } : {});
   } catch {
     return no("vault_error");
   }

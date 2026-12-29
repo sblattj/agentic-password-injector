@@ -96,7 +96,7 @@ export async function loginAccount(r: Registry, name: string, o: LoginOptions): 
       finished: () => exited !== undefined,
       log: o.log,
       onPush: (n) => { if (n) reportNumber(n, o.log); },
-    }, { signinOrigin: new URL(l.signinOrigin).origin, signinAltOrigins: (l.signinAltOrigins ?? []).map((u) => new URL(u).origin), approveOrigins, timeoutMs: timeoutS * 1000, pushWaitMs: pushWaitMs(), hasTotp: keychainHasTotp(l.credential), expectUser: expect });
+    }, { signinOrigin: new URL(l.signinOrigin).origin, signinAltOrigins: (l.signinAltOrigins ?? []).map((u) => new URL(u).origin), approveOrigins, timeoutMs: timeoutS * 1000, pushWaitMs: pushWaitMs(), hasTotp: await keychainHasTotp(l.credential), expectUser: expect });
 
     if (!res.ok && res.reason.startsWith("stuck_on_")) {
       const seen = await onTab(describePage).catch(() => "");

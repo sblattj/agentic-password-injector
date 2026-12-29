@@ -404,6 +404,6 @@ test("round trip: v10 encrypt under a fake key, decrypt through the Helium profi
   };
   const c = await heliumLookup("example.com", { copy, keySecret: (p) => { seen.push(p.keychainService); return fake; } });
   expect(c?.username).toBe("alice");
-  expect(c?.getSecret()).toBe("hunter2-é");
+  expect(await c?.getSecret()).toBe("hunter2-é");
   expect(seen).toEqual(["Helium Storage Key"]);
 });

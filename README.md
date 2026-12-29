@@ -216,6 +216,7 @@ Common `reason` codes: `origin_mismatch`, `user_denied`, `consent_timeout` (the 
 git clone https://github.com/sblattj/agentic-password-injector.git
 cd agentic-password-injector
 bun install
+bun run build     # one file, dist/mcp.js
 bun test          # 446 tests
 ```
 
@@ -249,11 +250,13 @@ CDP_ENDPOINTS="helium=http://127.0.0.1:9555,teams=http://127.0.0.1:9333?mode=rea
 - An unknown name returns `unknown_endpoint`; a malformed value returns `endpoint_config_error` for every call until it is fixed.
 - cdp-toolkit's `CDP_ENDPOINTS_FILE` is not read here; use the env string.
 
-**3. Register the MCP server.** With Claude Code:
+**3. Register the MCP server.** Point it at the built file. It holds the server and its dependencies in one file, so an idle server takes about 28% less memory than one started from `src/mcp.ts` (20.7 MB against 28.7 MB, Bun 1.4.3 on macOS). `src/mcp.ts` still works the same. After each `git pull`, run `bun install && bun run build` again, or the old build keeps running.
+
+With Claude Code:
 
 ```sh
 claude mcp add agentic-password-injector -- \
-  "$HOME/.bun/bin/bun" "$PWD/src/mcp.ts"
+  "$HOME/.bun/bin/bun" "$PWD/dist/mcp.js"
 ```
 
 Or, for a stdio-MCP inventory in TOML form:
@@ -261,7 +264,7 @@ Or, for a stdio-MCP inventory in TOML form:
 ```toml
 [servers."agentic-password-injector"]
 command = "~/.bun/bin/bun"
-args = ["/path/to/agentic-password-injector/src/mcp.ts"]
+args = ["/path/to/agentic-password-injector/dist/mcp.js"]
 
 [servers."agentic-password-injector".env]
 CDP_BASE = "http://127.0.0.1:9222"

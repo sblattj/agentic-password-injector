@@ -1,6 +1,6 @@
 import { CdpError } from "../cdp.ts";
 import { isItemNotFound, parseAcct, parseComment, securityQuote, type SecurityRunner, type SecurityStdinRunner } from "./keychain.ts";
-import { defaultRun, defaultRunStdin } from "./store.ts";
+import { defaultRun, defaultRunStdin, oneAtATime, serviceOf } from "./store.ts";
 
 // ── Agent passkeys in the Keychain ───────────────────────────────────────────
 //
@@ -30,7 +30,7 @@ export interface PasskeyRecord {
 export interface PasskeyEntry {
   origin: string;
   rpId: string;
-  getRecord: () => PasskeyRecord;
+  getRecord: () => PasskeyRecord | Promise<PasskeyRecord>;
 }
 
 export interface PasskeyIo { run?: SecurityRunner; runStdin?: SecurityStdinRunner }
@@ -41,8 +41,8 @@ const realRunStdin: SecurityStdinRunner = defaultRunStdin;
 
 export function passkeySvc(name: string) { return `apinj-passkey:${name}`; }
 
-function run(args: string[], r: SecurityRunner): string | null {
-  try { return r(args); } catch (e) {
+async function run(args: string[], r: SecurityRunner): Promise<string | null> {
+  try { return await oneAtATime(serviceOf(args), async () => r(args)); } catch (e) {
     if (isItemNotFound(e)) return null;
     throw new CdpError("vault_locked", "keychain access failed");
   }
@@ -75,15 +75,15 @@ export function serializeRecord(r: PasskeyRecord): string {
 }
 
 /** Attributes only. Null on a miss, throws `vault_locked` on a fault. */
-export function passkeyLookup(name: string, io: PasskeyIo = {}): PasskeyEntry | null {
+export async function passkeyLookup(name: string, io: PasskeyIo = {}): Promise<PasskeyEntry | null> {
   const r = io.run ?? realRun;
-  const attrs = run(["find-generic-password", "-s", passkeySvc(name)], r);
+  const attrs = await run(["find-generic-password", "-s", passkeySvc(name)], r);
   if (attrs === null) return null;
   return {
     origin: parseComment(attrs).origin,
     rpId: parseAcct(attrs) ?? "",
-    getRecord: () => {
-      const w = run(["find-generic-password", "-s", passkeySvc(name), "-w"], r);
+    getRecord: async () => {
+      const w = await run(["find-generic-password", "-s", passkeySvc(name), "-w"], r);
       if (w === null) throw new CdpError("vault_error", "keychain entry vanished between lookup and read");
       let rec: unknown;
       try { rec = JSON.parse(w.trim()); } catch { throw new CdpError("vault_error", "passkey record unreadable"); }
@@ -101,10 +101,10 @@ export function passkeyLookup(name: string, io: PasskeyIo = {}): PasskeyEntry | 
  * replace across rpIds deletes the old item after the new one is written.
  * Every failure is `vault_error` with fixed text.
  */
-export function passkeyStore(
+export async function passkeyStore(
   name: string, origin: string, rec: PasskeyRecord,
   opts: { replace?: { rpId: string } } = {}, io: PasskeyIo = {},
-): void {
+): Promise<void> {
   if (!isValidRecord(rec)) throw new CdpError("vault_error", "value cannot be written safely");
   const runStdin = io.runStdin ?? realRunStdin;
   const r = io.run ?? realRun;
@@ -121,9 +121,11 @@ export function passkeyStore(
   // The `security -i` line buffer is ~4 KB; a truncated record would be stored
   // with exit 1 and read back as garbage. A P-256 record is ~400 chars.
   if (line.length > 3500) throw new CdpError("vault_error", "value cannot be written safely");
-  try { runStdin(line); } catch { throw new CdpError("vault_error", "keychain write failed"); }
-  if (prev !== undefined && !inPlace && prev.rpId) {
-    try { r(["delete-generic-password", "-s", passkeySvc(name), "-a", prev.rpId]); }
-    catch (e) { if (!isItemNotFound(e)) throw new CdpError("vault_error", "old keychain entry could not be removed"); }
-  }
+  await oneAtATime(passkeySvc(name), async () => {
+    try { await runStdin(line); } catch { throw new CdpError("vault_error", "keychain write failed"); }
+    if (prev !== undefined && !inPlace && prev.rpId) {
+      try { await r(["delete-generic-password", "-s", passkeySvc(name), "-a", prev.rpId]); }
+      catch (e) { if (!isItemNotFound(e)) throw new CdpError("vault_error", "old keychain entry could not be removed"); }
+    }
+  });
 }

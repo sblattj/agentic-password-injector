@@ -2,7 +2,7 @@ import type { Cred } from "./chromium.ts";
 import { CdpError } from "../cdp.ts";
 import { normalizeSaveOrigin } from "../validate.ts";
 import { checkSiblingList, listableHost, registrableDomain } from "../siblings.ts";
-import { defaultRun, defaultRunStdin } from "./store.ts";
+import { defaultRun, defaultRunStdin, oneAtATime, serviceOf } from "./store.ts";
 
 // Keychain-backed credentials must carry the origin they are bound to, stored in
 // the generic-password *comment* attribute (`-j`). Without it the origin gate has
@@ -86,16 +86,16 @@ export function isItemNotFound(e: unknown): boolean {
  * the password there, which is why no read here passes `-g`), so the captured
  * stderr must never reach an error message or a log.
  */
-export type SecurityRunner = (args: string[]) => string;
+export type SecurityRunner = (args: string[]) => string | Promise<string>;
 export interface KeychainIo { run?: SecurityRunner }
 
 // On macOS this spawns `security`, as always; elsewhere a SecretStore answers
 // the same call in the same shape (src/vault/store.ts).
 const realRun: SecurityRunner = defaultRun;
 
-function securityRun(args: string[], run: SecurityRunner = realRun): string | null {
+async function securityRun(args: string[], run: SecurityRunner = realRun): Promise<string | null> {
   try {
-    return run(args);
+    return await oneAtATime(serviceOf(args), async () => run(args));
   } catch (e) {
     if (isItemNotFound(e)) return null;
     throw new CdpError("vault_locked", "keychain access failed");
@@ -116,7 +116,7 @@ function svc(name: string) { return `apinj:${name}`; }
  * even asked. The Arc backend was already lazy; this makes the two match.
  */
 export async function keychainLookup(name: string, io: KeychainIo = {}): Promise<Cred | null> {
-  const attrs = securityRun(["find-generic-password", "-s", svc(name)], io.run);
+  const attrs = await securityRun(["find-generic-password", "-s", svc(name)], io.run);
   if (attrs === null) return null;
   const acct = parseAcct(attrs);
   // M6: the entry EXISTS but carries no account attribute. That is a
@@ -136,8 +136,8 @@ export async function keychainLookup(name: string, io: KeychainIo = {}): Promise
   return {
     origin,
     username: acct,
-    getSecret: () => {
-      const w = securityRun(["find-generic-password", "-s", svc(name), "-w"], io.run);
+    getSecret: async () => {
+      const w = await securityRun(["find-generic-password", "-s", svc(name), "-w"], io.run);
       // The attribute read succeeded moments ago, so a miss here is not "no such
       // credential" — the entry was deleted or the read was refused mid-flight.
       if (w === null) throw new CdpError("vault_error", "keychain entry vanished between lookup and read");
@@ -152,8 +152,8 @@ export async function keychainLookup(name: string, io: KeychainIo = {}): Promise
  * so no fill tool can type this value into a page (the web vault included).
  * Read with `-w` only, at unlock time. NEVER let it cross a tool boundary.
  */
-export function keychainBwMasterPassword(entry: string, io: KeychainIo = {}): string | null {
-  const w = securityRun(["find-generic-password", "-s", `apinj-bw:${entry}`, "-w"], io.run);
+export async function keychainBwMasterPassword(entry: string, io: KeychainIo = {}): Promise<string | null> {
+  const w = await securityRun(["find-generic-password", "-s", `apinj-bw:${entry}`, "-w"], io.run);
   return w === null ? null : (w.replace(/\n$/, "") || null);
 }
 
@@ -177,18 +177,18 @@ export function keychainBwMasterPassword(entry: string, io: KeychainIo = {}): st
 export interface SecretEntry {
   origin: string;
   flags: CommentFlags;
-  getSecret: () => string;
+  getSecret: () => string | Promise<string>;
 }
 
 export async function keychainSecret(name: string, io: KeychainIo = {}): Promise<SecretEntry | null> {
-  const attrs = securityRun(["find-generic-password", "-s", svc(name)], io.run);
+  const attrs = await securityRun(["find-generic-password", "-s", svc(name)], io.run);
   if (attrs === null) return null;
   const { origin, flags } = parseComment(attrs);
   return {
     origin,
     flags,
-    getSecret: () => {
-      const w = securityRun(["find-generic-password", "-s", svc(name), "-w"], io.run);
+    getSecret: async () => {
+      const w = await securityRun(["find-generic-password", "-s", svc(name), "-w"], io.run);
       if (w === null) throw new CdpError("vault_error", "keychain entry vanished between lookup and read");
       return w.trim();
     },
@@ -255,7 +255,7 @@ export function securityQuote(v: string): string {
 }
 
 /** Runs `security -i` with `input` on stdin. Output and stderr are discarded by callers. */
-export type SecurityStdinRunner = (input: string) => string;
+export type SecurityStdinRunner = (input: string) => string | Promise<string>;
 
 const realRunStdin: SecurityStdinRunner = defaultRunStdin;
 
@@ -266,8 +266,8 @@ export interface KeychainWriteIo { run?: SecurityRunner; runStdin?: SecurityStdi
  * `-g` (which prints the secret on stderr) and no `-w`. Returns null on a miss
  * and throws `vault_locked` on a fault, like every other read here.
  */
-export function keychainExisting(name: string, io: KeychainWriteIo = {}): { account: string | null } | null {
-  const attrs = securityRun(["find-generic-password", "-s", svc(name)], io.run);
+export async function keychainExisting(name: string, io: KeychainWriteIo = {}): Promise<{ account: string | null } | null> {
+  const attrs = await securityRun(["find-generic-password", "-s", svc(name)], io.run);
   return attrs === null ? null : { account: parseAcct(attrs) };
 }
 
@@ -288,7 +288,7 @@ export interface NewCredential { name: string; origin: string; username: string;
  * Every failure throws `vault_error` with fixed text. Nothing from `security`'s
  * output, and nothing of the password, reaches an error.
  */
-export function keychainStore(c: NewCredential, opts: { replace?: { account: string | null } } = {}, io: KeychainWriteIo = {}): void {
+export async function keychainStore(c: NewCredential, opts: { replace?: { account: string | null } } = {}, io: KeychainWriteIo = {}): Promise<void> {
   if (!isStorablePassword(c.password) || !isStorableUsername(c.username)) {
     throw new CdpError("vault_error", "value cannot be written safely");
   }
@@ -304,22 +304,24 @@ export function keychainStore(c: NewCredential, opts: { replace?: { account: str
     "-j", securityQuote(c.origin),
     "-w", securityQuote(c.password),
   ].join(" ") + "\n";
-  const del = (args: string[]) => {
-    try { run(args); }
+  const del = async (args: string[]) => {
+    try { await run(args); }
     catch (e) { if (!isItemNotFound(e)) throw new CdpError("vault_error", "old keychain entry could not be removed"); }
   };
-  // An old entry with NO account attribute is already unusable (`keychainLookup`
-  // rejects it) and cannot be selected by `-a`, so it is removed BEFORE the add:
-  // deleting by service alone afterwards could hit the new item instead.
-  if (prev !== undefined && !inPlace && !prev.account) del(["delete-generic-password", "-s", svc(c.name)]);
-  try {
-    runStdin(line);
-  } catch {
-    throw new CdpError("vault_error", "keychain write failed");
-  }
-  if (prev !== undefined && !inPlace && prev.account) {
-    del(["delete-generic-password", "-s", svc(c.name), "-a", prev.account]);
-  }
+  await oneAtATime(svc(c.name), async () => {
+    // An old entry with NO account attribute is already unusable (`keychainLookup`
+    // rejects it) and cannot be selected by `-a`, so it is removed BEFORE the add:
+    // deleting by service alone afterwards could hit the new item instead.
+    if (prev !== undefined && !inPlace && !prev.account) await del(["delete-generic-password", "-s", svc(c.name)]);
+    try {
+      await runStdin(line);
+    } catch {
+      throw new CdpError("vault_error", "keychain write failed");
+    }
+    if (prev !== undefined && !inPlace && prev.account) {
+      await del(["delete-generic-password", "-s", svc(c.name), "-a", prev.account]);
+    }
+  });
 }
 
 function totpSvc(name: string) { return `apinj-totp:${name}`; }
@@ -339,8 +341,8 @@ const kcArgs = (io: TotpIo) => (io.keychain ? [io.keychain] : []);
  * TOTP" — for a seed that exists. Both now route through `securityRun`, which
  * returns null ONLY for errSecItemNotFound and throws `vault_locked` otherwise.
  */
-export function keychainHasTotp(name: string, io: TotpIo = {}): boolean {
-  return securityRun(["find-generic-password", "-s", totpSvc(name), ...kcArgs(io)], io.run) !== null;
+export async function keychainHasTotp(name: string, io: TotpIo = {}): Promise<boolean> {
+  return (await securityRun(["find-generic-password", "-s", totpSvc(name), ...kcArgs(io)], io.run)) !== null;
 }
 
 /**
@@ -355,12 +357,12 @@ export function keychainHasTotp(name: string, io: TotpIo = {}): boolean {
  * taken ONLY when its stored account is `name` (`-a` on the lookup): an
  * alias-shaped entry saved for another account never answers for this one.
  */
-export function keychainTotpName(domain: string, name?: string, io: TotpIo = {}): string | null {
+export async function keychainTotpName(domain: string, name?: string, io: TotpIo = {}): Promise<string | null> {
   const exact = name ?? domain;
-  if (securityRun(["find-generic-password", "-s", totpSvc(exact), ...kcArgs(io)], io.run) !== null) return exact;
+  if ((await securityRun(["find-generic-password", "-s", totpSvc(exact), ...kcArgs(io)], io.run)) !== null) return exact;
   if (!name || !isStorableUsername(name)) return null;
   for (const alias of totpAliases(domain, name)) {
-    if (securityRun(["find-generic-password", "-s", totpSvc(alias), "-a", name, ...kcArgs(io)], io.run) !== null) return alias;
+    if ((await securityRun(["find-generic-password", "-s", totpSvc(alias), "-a", name, ...kcArgs(io)], io.run)) !== null) return alias;
   }
   return null;
 }
@@ -381,12 +383,12 @@ function totpAliases(domain: string, name: string): string[] {
  * stored origin is on the same registrable domain as the credential's origin.
  * A same-named seed enrolled for another site or another account is skipped.
  */
-export function keychainTotpNameForLogin(domain: string, username: string, credOrigin: string, io: TotpIo = {}): string | null {
+export async function keychainTotpNameForLogin(domain: string, username: string, credOrigin: string, io: TotpIo = {}): Promise<string | null> {
   if (!isStorableUsername(username)) return null;
   const site = siteOf(credOrigin);
   if (!site) return null;
   for (const n of [username, ...totpAliases(domain, username)]) {
-    const attrs = securityRun(["find-generic-password", "-s", totpSvc(n), "-a", username, ...kcArgs(io)], io.run);
+    const attrs = await securityRun(["find-generic-password", "-s", totpSvc(n), "-a", username, ...kcArgs(io)], io.run);
     if (attrs === null) continue;
     if (siteOf(parseComment(attrs).origin) === site) return n;
   }
@@ -400,8 +402,8 @@ function siteOf(origin: string): string | null {
 }
 
 /** Reads the base32 TOTP seed. NEVER let the return value cross a tool boundary. */
-export function keychainTotpSeed(name: string, io: TotpIo = {}): string | null {
-  const w = securityRun(["find-generic-password", "-s", totpSvc(name), "-w", ...kcArgs(io)], io.run);
+export async function keychainTotpSeed(name: string, io: TotpIo = {}): Promise<string | null> {
+  const w = await securityRun(["find-generic-password", "-s", totpSvc(name), "-w", ...kcArgs(io)], io.run);
   return w === null ? null : (w.trim() || null);
 }
 
@@ -420,8 +422,8 @@ export function keychainTotpSeed(name: string, io: TotpIo = {}): string | null {
  * entry with neither keeps the old behaviour: the credential's origin only.
  * Origins that do not normalise (http to a non-loopback host, junk) are dropped.
  */
-export function keychainTotpEntry(name: string, io: TotpIo = {}): { origin: string; fill: string[] } | null {
-  const attrs = securityRun(["find-generic-password", "-s", totpSvc(name), ...kcArgs(io)], io.run);
+export async function keychainTotpEntry(name: string, io: TotpIo = {}): Promise<{ origin: string; fill: string[] } | null> {
+  const attrs = await securityRun(["find-generic-password", "-s", totpSvc(name), ...kcArgs(io)], io.run);
   if (attrs === null) return null;
   const { origin, flags } = parseComment(attrs);
   const fill = (flags.fill ?? "").split(",").map((o) => normalizeSaveOrigin(o)).filter((o): o is string => !!o);
@@ -439,7 +441,7 @@ const STORABLE_SEED = /^[A-Z2-7]{16,128}$/;
  * a working seed locks the human out of the account, so an existing entry is
  * refused upstream (`save_totp` → `exists`) and removed only by hand.
  */
-export function keychainStoreTotp(e: NewTotpSeed, io: TotpIo = {}): void {
+export async function keychainStoreTotp(e: NewTotpSeed, io: TotpIo = {}): Promise<void> {
   if (!STORABLE_SEED.test(e.seed) || !isStorableUsername(e.account)) {
     throw new CdpError("vault_error", "value cannot be written safely");
   }
@@ -453,7 +455,7 @@ export function keychainStoreTotp(e: NewTotpSeed, io: TotpIo = {}): void {
     ...(io.keychain ? [securityQuote(io.keychain)] : []),
   ].join(" ") + "\n";
   try {
-    (io.runStdin ?? realRunStdin)(line);
+    await (io.runStdin ?? realRunStdin)(line);
   } catch {
     throw new CdpError("vault_error", "keychain write failed");
   }
@@ -481,10 +483,10 @@ function hostsSvc(host: string) { return `apinj-hosts:${host}`; }
 const HOSTS_PLACEHOLDER = "-";
 
 /** The stored list for `savedOrigin`, or [] when there is none. Throws `vault_locked` on a fault. */
-export function keychainSiblingHosts(savedOrigin: string, io: TotpIo = {}): string[] {
+export async function keychainSiblingHosts(savedOrigin: string, io: TotpIo = {}): Promise<string[]> {
   const host = listableHost(savedOrigin);
   if (!host) return [];
-  const attrs = securityRun(["find-generic-password", "-s", hostsSvc(host), ...kcArgs(io)], io.run);
+  const attrs = await securityRun(["find-generic-password", "-s", hostsSvc(host), ...kcArgs(io)], io.run);
   if (attrs === null) return [];
   const { origin, flags } = parseComment(attrs);
   if (normalizeSaveOrigin(origin) !== normalizeSaveOrigin(savedOrigin)) return [];
@@ -496,7 +498,7 @@ export function keychainSiblingHosts(savedOrigin: string, io: TotpIo = {}): stri
  * Re-validates with `checkSiblingList` whatever the caller did, and throws
  * `invalid_sibling_list` (naming no value) when it does not pass.
  */
-export function keychainStoreSiblingHosts(savedOrigin: string, hosts: readonly string[], io: TotpIo = {}): string[] {
+export async function keychainStoreSiblingHosts(savedOrigin: string, hosts: readonly string[], io: TotpIo = {}): Promise<string[]> {
   const c = checkSiblingList(savedOrigin, hosts);
   if (!c.ok || c.hosts.length === 0) throw new CdpError("invalid_sibling_list", "sibling list refused");
   const host = listableHost(savedOrigin)!;
@@ -508,16 +510,16 @@ export function keychainStoreSiblingHosts(savedOrigin: string, hosts: readonly s
     "-w", securityQuote(HOSTS_PLACEHOLDER),
     ...(io.keychain ? [securityQuote(io.keychain)] : []),
   ].join(" ") + "\n";
-  try { (io.runStdin ?? realRunStdin)(line); }
+  try { await (io.runStdin ?? realRunStdin)(line); }
   catch { throw new CdpError("vault_error", "keychain write failed"); }
   return c.hosts;
 }
 
 /** Removes the list. True when one existed. */
-export function keychainClearSiblingHosts(savedOrigin: string, io: TotpIo = {}): boolean {
+export async function keychainClearSiblingHosts(savedOrigin: string, io: TotpIo = {}): Promise<boolean> {
   const host = listableHost(savedOrigin);
   if (!host) return false;
-  return securityRun(["delete-generic-password", "-s", hostsSvc(host), ...kcArgs(io)], io.run) !== null;
+  return (await securityRun(["delete-generic-password", "-s", hostsSvc(host), ...kcArgs(io)], io.run)) !== null;
 }
 
 
@@ -546,8 +548,8 @@ export function isCodeOnly(flags: CommentFlags): boolean {
 }
 
 /** What sits under `apinj:<name>`, ATTRIBUTES ONLY (no `-g`, no `-w`). null on a miss. */
-export function keychainCodeOnlyEntry(name: string, io: TotpIo = {}): { codeOnly: boolean; origin: string; account: string | null } | null {
-  const attrs = securityRun(["find-generic-password", "-s", svc(name), ...kcArgs(io)], io.run);
+export async function keychainCodeOnlyEntry(name: string, io: TotpIo = {}): Promise<{ codeOnly: boolean; origin: string; account: string | null } | null> {
+  const attrs = await securityRun(["find-generic-password", "-s", svc(name), ...kcArgs(io)], io.run);
   if (attrs === null) return null;
   const { origin, flags } = parseComment(attrs);
   return { codeOnly: isCodeOnly(flags), origin, account: parseAcct(attrs) };
@@ -561,13 +563,13 @@ export interface NewCodeOnly { name: string; origin: string; username: string }
  * it. Replacing another code-only entry deletes it first (it holds no secret, so
  * nothing is lost if the add then fails) so one item stays under the service.
  */
-export function keychainStoreCodeOnly(e: NewCodeOnly, opts: { replace?: boolean } = {}, io: TotpIo = {}): void {
+export async function keychainStoreCodeOnly(e: NewCodeOnly, opts: { replace?: boolean } = {}, io: TotpIo = {}): Promise<void> {
   const origin = normalizeSaveOrigin(e.origin);
   if (!origin || !isStorableUsername(e.username)) throw new CdpError("vault_error", "value cannot be written safely");
-  const prev = keychainCodeOnlyEntry(e.name, io);
+  const prev = await keychainCodeOnlyEntry(e.name, io);
   if (prev && !prev.codeOnly) throw new CdpError("has_password", "entry holds a real login");
   if (prev && !opts.replace) throw new CdpError("exists", "entry exists");
-  if (prev) securityRun(["delete-generic-password", "-s", svc(e.name), ...kcArgs(io)], io.run);
+  if (prev) await securityRun(["delete-generic-password", "-s", svc(e.name), ...kcArgs(io)], io.run);
   const line = [
     "add-generic-password",
     "-s", securityQuote(svc(e.name)),
@@ -576,14 +578,14 @@ export function keychainStoreCodeOnly(e: NewCodeOnly, opts: { replace?: boolean 
     "-w", securityQuote(CODE_ONLY_PLACEHOLDER),
     ...(io.keychain ? [securityQuote(io.keychain)] : []),
   ].join(" ") + "\n";
-  try { (io.runStdin ?? realRunStdin)(line); }
+  try { await (io.runStdin ?? realRunStdin)(line); }
   catch { throw new CdpError("vault_error", "keychain write failed"); }
 }
 
 /** Removes a code-only entry. Refuses (`has_password`) a real login. True when one existed. */
-export function keychainClearCodeOnly(name: string, io: TotpIo = {}): boolean {
-  const prev = keychainCodeOnlyEntry(name, io);
+export async function keychainClearCodeOnly(name: string, io: TotpIo = {}): Promise<boolean> {
+  const prev = await keychainCodeOnlyEntry(name, io);
   if (!prev) return false;
   if (!prev.codeOnly) throw new CdpError("has_password", "entry holds a real login");
-  return securityRun(["delete-generic-password", "-s", svc(name), ...kcArgs(io)], io.run) !== null;
+  return (await securityRun(["delete-generic-password", "-s", svc(name), ...kcArgs(io)], io.run)) !== null;
 }

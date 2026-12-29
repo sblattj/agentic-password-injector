@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { createCipheriv, createDecipheriv, createHash, randomBytes, scryptSync } from "node:crypto";
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
@@ -114,20 +114,63 @@ export function selectBackend(o: SelectOpts = {}): { backend: Backend; reason: s
 
 // ── The runner seams ──────────────────────────────────────────────────────────
 
+/**
+ * Runs macOS `security` without blocking the event loop: a slow Keychain call (a
+ * locked keychain, an access prompt a person has to answer) holds up only the
+ * request that made it. Resolves with stdout. Rejects with an error that keeps
+ * `execFileSync`'s shape, `status` for the exit code and `stderr`, because
+ * `isItemNotFound` tells a miss (44) from a fault by `status`.
+ * `input` goes to stdin, which is then closed; it never lands on argv.
+ */
+export function execSecurity(args: string[], input?: string): Promise<string> {
+  return new Promise<string>((ok, err) => {
+    const child = execFile("security", args, { encoding: "utf8" }, (e, stdout, stderr) => {
+      if (!e) return ok(stdout);
+      // Async `execFile` puts the exit code in `code`, which holds a string (ENOENT) when nothing ran.
+      err(Object.assign(new Error("security failed"), { status: typeof e.code === "number" ? e.code : null, stderr }));
+    });
+    // `security` may exit before it reads its input. The exit code tells; an unhandled EPIPE would end the server.
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(input);
+  });
+}
+
+const lastFor = new Map<string, Promise<void>>();
+
+/**
+ * Runs `work` once everything already asked of the same Keychain service name in
+ * this process has ended; other names go ahead. Two things rest on it:
+ *  - a replace can take two `security` calls, and no read or write of that entry
+ *    may land between them;
+ *  - a caller that retries while an access prompt is open waits for that prompt
+ *    instead of putting up another one.
+ */
+export async function oneAtATime<T>(service: string, work: () => Promise<T>): Promise<T> {
+  const before = lastFor.get(service);
+  const mine = (async () => { await before; return work(); })();
+  const settled = mine.then(() => {}, () => {});
+  lastFor.set(service, settled);
+  try { return await mine; }
+  finally { if (lastFor.get(service) === settled) lastFor.delete(service); }
+}
+
+/** The `-s` service name in these `security` args. */
+export function serviceOf(args: string[]): string { return args[args.indexOf("-s") + 1]; }
+
 /** The runner `keychain.ts` and `passkey.ts` use when no test seam is passed. */
-export function defaultRun(args: string[]): string {
+export async function defaultRun(args: string[]): Promise<string> {
   const { backend } = selectBackend();
   if (backend.kind === "keychain") {
-    return execFileSync("security", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    return execSecurity(args);
   }
   return runCompat(args, (kc) => openStore(backend, kc));
 }
 
 /** The `security -i` runner `keychain.ts` and `passkey.ts` use when no test seam is passed. */
-export function defaultRunStdin(input: string): string {
+export async function defaultRunStdin(input: string): Promise<string> {
   const { backend } = selectBackend();
   if (backend.kind === "keychain") {
-    return execFileSync("security", ["-i"], { input, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] });
+    return execSecurity(["-i"], input);
   }
   return runCompatStdin(input, (kc) => openStore(backend, kc));
 }

@@ -295,7 +295,7 @@ test("importing the modules starts nothing: no serve, no signal or exit hooks", 
 test("the master password lives under apinj-bw:, a namespace no fill tool reads", async () => {
   const seen: string[][] = [];
   const run = (args: string[]) => { seen.push(args); if (args.includes("apinj-bw:bitwarden-agent")) return "SENTINEL-MASTER\n"; const e: any = new Error("nf"); e.status = 44; e.stderr = "could not be found"; throw e; };
-  expect(keychainBwMasterPassword("bitwarden-agent", { run })).toBe(MASTER);
+  expect(await keychainBwMasterPassword("bitwarden-agent", { run })).toBe(MASTER);
   // The fill-side lookups for the same name never reach the apinj-bw: entry.
   expect(await keychainLookup("bitwarden-agent", { run })).toBeNull();
   expect(await keychainSecret("bitwarden-agent", { run })).toBeNull();

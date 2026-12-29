@@ -318,10 +318,10 @@ test("isStorablePassword / isStorableUsername", () => {
   expect(isStorableUsername("a\x7fb")).toBe(false);
 });
 
-test("keychainStore re-checks its input even when called directly", () => {
+test("keychainStore re-checks its input even when called directly", async () => {
   const k = fakeKeychain();
   const c: NewCredential = { name: "example", origin: ORIGIN, username: "alice", password: "a\nb" };
-  expect(() => keychainStore(c, {}, k)).toThrow("value cannot be written safely");
+  await expect(keychainStore(c, {}, k)).rejects.toThrow("value cannot be written safely");
   expect(k.stdin).toHaveLength(0);
 });
 
@@ -333,11 +333,11 @@ test("a write fault is a fixed vault_error with no security output in it", async
   assertNoLeak(r);
 });
 
-test("keychainStore errors carry fixed text, never the password or stderr", () => {
+test("keychainStore errors carry fixed text, never the password or stderr", async () => {
   const k = fakeKeychain();
   let err: any;
   try {
-    keychainStore({ name: "example", origin: ORIGIN, username: "alice", password: PW }, {}, { ...k, runStdin: () => { throw denied(); } });
+    await keychainStore({ name: "example", origin: ORIGIN, username: "alice", password: PW }, {}, { ...k, runStdin: () => { throw denied(); } });
   } catch (e) { err = e; }
   expect(err).toBeInstanceOf(CdpError);
   expect(err.code).toBe("vault_error");
@@ -386,10 +386,10 @@ test("after a save, resolveCredentialWith({name}) finds it via the keychain back
     { name: "example" },
   );
   expect(r).toMatchObject({ backend: "keychain" });
-  const cred = (r as { cred: { origin: string; username: string; getSecret: () => string } }).cred;
+  const cred = (r as { cred: { origin: string; username: string; getSecret: () => string | Promise<string> } }).cred;
   expect(cred.origin).toBe(ORIGIN);
   expect(cred.username).toBe("alice@example.com");
-  expect(cred.getSecret()).toBe(PW);
+  expect(await cred.getSecret()).toBe(PW);
 });
 
 // ── 7. Registration ──────────────────────────────────────────────────────────

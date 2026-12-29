@@ -137,9 +137,9 @@ async function decodeQr(send: Send, selector: string | null): Promise<string | n
 export interface TotpSaveDeps extends GateDeps {
   confirm: (kind: PromptKind, origin: string, name: string) => Promise<boolean | ConsentOutcome>;
   /** Attributes only. Throws `vault_locked` on a fault. */
-  hasTotp: (name: string) => boolean;
-  storeTotp: (e: NewTotpSeed) => void;
-  readSeed: (name: string) => string | null;
+  hasTotp: (name: string) => boolean | Promise<boolean>;
+  storeTotp: (e: NewTotpSeed) => void | Promise<void>;
+  readSeed: (name: string) => string | null | Promise<string | null>;
   totpCode: (seed: string) => string;
   readPage: (send: Send, selector: string | null) => Promise<PageRead>;
   decodeQr: (send: Send, selector: string | null) => Promise<string | null>;
@@ -191,7 +191,7 @@ export async function saveTotp(args: unknown, d: TotpSaveDeps = realTotpSaveDeps
 
   // 2. Never overwrite. A replaced seed locks the human out of the account, and
   //    the page asking for it may be the one steering the caller.
-  try { if (d.hasTotp(name)) return no("exists"); }
+  try { if (await d.hasTotp(name)) return no("exists"); }
   catch (e) { return no(vaultReason(e)); }
 
   let out: SaveTotpResult | null = null;
@@ -215,10 +215,10 @@ export async function saveTotp(args: unknown, d: TotpSaveDeps = realTotpSaveDeps
     try {
       // The bare origin in the entry's comment is where it was enrolled; that
       // is what lets `fill_totp` type the confirm code back here (issue #10).
-      try { d.storeTotp({ name, account, origin, seed }); } catch (e) { return fail(vaultReason(e)); }
+      try { await d.storeTotp({ name, account, origin, seed }); } catch (e) { return fail(vaultReason(e)); }
       // 3. Prove it: the stored seed reads back unchanged and makes a code.
       let back: string | null;
-      try { back = d.readSeed(name); } catch { back = null; }
+      try { back = await d.readSeed(name); } catch { back = null; }
       if (back !== seed) return fail("verify_failed");
       try { code = d.totpCode(seed); } catch { code = ""; }
       if (!/^\d{6}$/.test(code)) return fail("verify_failed");

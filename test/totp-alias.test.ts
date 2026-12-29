@@ -26,28 +26,28 @@ function fakeSecurity(entries: { svc: string; acct: string }[]) {
   return { run, argv };
 }
 
-test("keychainTotpName: exact name first, then <site>-<name> only with a matching account", () => {
+test("keychainTotpName: exact name first, then <site>-<name> only with a matching account", async () => {
   const f = fakeSecurity([
     { svc: "apinj-totp:github-alice", acct: "alice" },
     { svc: "apinj-totp:github-bob", acct: "mallory" },
     { svc: "apinj-totp:carol", acct: "carol" },
     { svc: "apinj-totp:example.co.uk-dave", acct: "dave" },
   ]);
-  expect(kc.keychainTotpName("github.com", "alice", { run: f.run })).toBe("github-alice");
-  expect(kc.keychainTotpName("github.com", "carol", { run: f.run })).toBe("carol");
-  expect(kc.keychainTotpName("github.com", "bob", { run: f.run })).toBeNull();
-  expect(kc.keychainTotpName("github.com", undefined, { run: f.run })).toBeNull();
-  expect(kc.keychainTotpName("www.example.co.uk", "dave", { run: f.run })).toBe("example.co.uk-dave");
+  expect(await kc.keychainTotpName("github.com", "alice", { run: f.run })).toBe("github-alice");
+  expect(await kc.keychainTotpName("github.com", "carol", { run: f.run })).toBe("carol");
+  expect(await kc.keychainTotpName("github.com", "bob", { run: f.run })).toBeNull();
+  expect(await kc.keychainTotpName("github.com", undefined, { run: f.run })).toBeNull();
+  expect(await kc.keychainTotpName("www.example.co.uk", "dave", { run: f.run })).toBe("example.co.uk-dave");
   // Attributes only: no lookup ever asks for the secret.
   expect(f.argv.some((a) => a.includes("-w") || a.includes("-g"))).toBe(false);
 });
 
-test("keychainTotpName: a locked keychain is a fault, not a miss", () => {
+test("keychainTotpName: a locked keychain is a fault, not a miss", async () => {
   const run = () => { throw Object.assign(new Error("locked"), { status: 51 }); };
-  expect(() => kc.keychainTotpName("github.com", "alice", { run })).toThrow();
+  await expect(kc.keychainTotpName("github.com", "alice", { run })).rejects.toThrow();
 });
 
-test("keychainTotpNameForLogin: account must match and the stored origin must be on the same site", () => {
+test("keychainTotpNameForLogin: account must match and the stored origin must be on the same site", async () => {
   const entries: Record<string, { acct: string; icmt: string }> = {
     "apinj-totp:carol": { acct: "carol", icmt: "https://github.com" },
     "apinj-totp:gina": { acct: "someone-else", icmt: "https://github.com" },
@@ -65,12 +65,12 @@ test("keychainTotpNameForLogin: account must match and the stored origin must be
     throw Object.assign(new Error("not found"), { status: 44 });
   };
   const f = (u: string) => kc.keychainTotpNameForLogin("github.com", u, "https://github.com", { run });
-  expect(f("carol")).toBe("carol");
-  expect(f("alice")).toBe("github-alice");
-  expect(f("ivan")).toBe("ivan");
-  expect(f("gina")).toBeNull();
-  expect(f("frank")).toBeNull();
-  expect(f("nobody")).toBeNull();
+  expect(await f("carol")).toBe("carol");
+  expect(await f("alice")).toBe("github-alice");
+  expect(await f("ivan")).toBe("ivan");
+  expect(await f("gina")).toBeNull();
+  expect(await f("frank")).toBeNull();
+  expect(await f("nobody")).toBeNull();
   expect(argv.some((a) => a.includes("-w") || a.includes("-g"))).toBe(false);
 });
 
@@ -84,18 +84,18 @@ const KC = join(dir, "t.keychain-db");
 const run = (args: string[]) => execFileSync("security", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 const io = { keychain: KC, run };
 
-beforeAll(() => {
+beforeAll(async () => {
   if (!isMac) return;
   execFileSync("security", ["create-keychain", "-p", "apinj-test", KC]);
   execFileSync("security", ["unlock-keychain", "-p", "apinj-test", KC]);
   // The shapes save_totp entries have been stored under, all fake.
-  kc.keychainStoreTotp({ name: "github-alice", account: "alice", origin: "https://github.com", seed: FAKE_SEED }, io);
+  await kc.keychainStoreTotp({ name: "github-alice", account: "alice", origin: "https://github.com", seed: FAKE_SEED }, io);
   // An alias-shaped entry whose ACCOUNT is someone else: must never be used for alice's sibling bob.
-  kc.keychainStoreTotp({ name: "github-bob", account: "mallory", origin: "https://github.com", seed: OTHER_FAKE_SEED }, io);
-  kc.keychainStoreTotp({ name: "carol", account: "carol", origin: "https://github.com", seed: OTHER_FAKE_SEED }, io);
+  await kc.keychainStoreTotp({ name: "github-bob", account: "mallory", origin: "https://github.com", seed: OTHER_FAKE_SEED }, io);
+  await kc.keychainStoreTotp({ name: "carol", account: "carol", origin: "https://github.com", seed: OTHER_FAKE_SEED }, io);
   // Issue #28: entries an UNNAMED lookup must refuse for the resolved login.
-  kc.keychainStoreTotp({ name: "frank", account: "frank", origin: "https://other.example.org", seed: OTHER_FAKE_SEED }, io);
-  kc.keychainStoreTotp({ name: "gina", account: "someone-else", origin: "https://github.com", seed: OTHER_FAKE_SEED }, io);
+  await kc.keychainStoreTotp({ name: "frank", account: "frank", origin: "https://other.example.org", seed: OTHER_FAKE_SEED }, io);
+  await kc.keychainStoreTotp({ name: "gina", account: "someone-else", origin: "https://github.com", seed: OTHER_FAKE_SEED }, io);
 });
 afterAll(() => {
   if (!isMac) return;

@@ -35,28 +35,28 @@ test.if(on)("an unlocked keyring is detected and picked when no store file exist
 test.if(on)("production entry points round-trip through libsecret", async () => {
   delete process.env.APINJ_SECRET_STORE;
   process.env.APINJ_SECRET_STORE_FILE = "/nonexistent/apinj-secrets.json";
-  keychainStore({ name: "ls-test", origin: "https://auth.ls.example", username: "alice", password: 'pw "q" \\ x' });
-  expect(keychainExisting("ls-test")).toEqual({ account: "alice" });
+  await keychainStore({ name: "ls-test", origin: "https://auth.ls.example", username: "alice", password: 'pw "q" \\ x' });
+  expect(await keychainExisting("ls-test")).toEqual({ account: "alice" });
   const c = await keychainLookup("ls-test");
   expect(c?.origin).toBe("https://auth.ls.example");
-  expect(c?.getSecret()).toBe('pw "q" \\ x');
-  keychainStore({ name: "ls-test", origin: "https://auth.ls.example", username: "bob", password: "second" }, { replace: { account: "alice" } });
+  expect(await c?.getSecret()).toBe('pw "q" \\ x');
+  await keychainStore({ name: "ls-test", origin: "https://auth.ls.example", username: "bob", password: "second" }, { replace: { account: "alice" } });
   const d = await keychainLookup("ls-test");
   expect(d?.username).toBe("bob");
-  expect(d?.getSecret()).toBe("second");
+  expect(await d?.getSecret()).toBe("second");
 
-  keychainStoreTotp({ name: "ls-test", account: "alice", origin: "https://auth.ls.example", seed: "JBSWY3DPEHPK3PXP", fill: ["https://v.ls.example"] });
-  expect(keychainTotpSeed("ls-test")).toBe("JBSWY3DPEHPK3PXP");
-  expect(keychainTotpEntry("ls-test")).toEqual({ origin: "https://auth.ls.example", fill: ["https://v.ls.example"] });
-  expect(() => keychainStoreTotp({ name: "ls-test", account: "alice", origin: "https://auth.ls.example", seed: "KRSXG5CTMVRXEZLU" })).toThrow();
+  await keychainStoreTotp({ name: "ls-test", account: "alice", origin: "https://auth.ls.example", seed: "JBSWY3DPEHPK3PXP", fill: ["https://v.ls.example"] });
+  expect(await keychainTotpSeed("ls-test")).toBe("JBSWY3DPEHPK3PXP");
+  expect(await keychainTotpEntry("ls-test")).toEqual({ origin: "https://auth.ls.example", fill: ["https://v.ls.example"] });
+  await expect(keychainStoreTotp({ name: "ls-test", account: "alice", origin: "https://auth.ls.example", seed: "KRSXG5CTMVRXEZLU" })).rejects.toThrow();
 
-  expect(keychainStoreSiblingHosts("https://online.example.com", ["www.example.com"])).toEqual(["www.example.com"]);
-  expect(keychainSiblingHosts("https://online.example.com")).toEqual(["www.example.com"]);
-  expect(keychainClearSiblingHosts("https://online.example.com")).toBe(true);
+  expect(await keychainStoreSiblingHosts("https://online.example.com", ["www.example.com"])).toEqual(["www.example.com"]);
+  expect(await keychainSiblingHosts("https://online.example.com")).toEqual(["www.example.com"]);
+  expect(await keychainClearSiblingHosts("https://online.example.com")).toBe(true);
 
   const rec = { credentialId: "AAEC", rpId: "ls.example", privateKey: "MIGHAgEA", userHandle: "", signCount: 3 };
-  passkeyStore("ls-test", "https://ls.example", rec);
-  expect(passkeyLookup("ls-test")?.getRecord()).toEqual(rec);
+  await passkeyStore("ls-test", "https://ls.example", rec);
+  expect(await (await passkeyLookup("ls-test"))?.getRecord()).toEqual(rec);
 });
 
 test.if(on)("attribute reads never carry the secret", () => {

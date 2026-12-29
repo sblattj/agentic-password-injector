@@ -41,12 +41,12 @@ else
   else
     echo "  ok: servers.toml entry present"
   fi
-  grep -q 'src/mcp\.ts' "$TOML"
+  grep -Eq 'src/mcp\.ts|dist/mcp\.js' "$TOML"
   rc=$?
   if [ "$rc" -ne 0 ]; then
-    fail "servers.toml entry does not point at src/mcp.ts"
+    fail "servers.toml entry does not point at dist/mcp.js or src/mcp.ts"
   else
-    echo "  ok: servers.toml args point at src/mcp.ts"
+    echo "  ok: servers.toml args point at dist/mcp.js or src/mcp.ts"
   fi
 fi
 

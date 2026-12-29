@@ -285,7 +285,7 @@ describe("fill_totp origin mapping", () => {
 // ── Real `security` on a throwaway keychain (macOS only; CI is Linux) ────────
 
 describe.skipIf(process.platform !== "darwin")("keychain round trip on a temp keychain", () => {
-  test("seed goes over stdin, never argv; entry carries origin and fill=; reads back", () => {
+  test("seed goes over stdin, never argv; entry carries origin and fill=; reads back", async () => {
     const dir = mkdtempSync(join(tmpdir(), "apinj-totp-"));
     const kc = join(dir, "test.keychain-db");
     const argv: string[][] = [];
@@ -294,11 +294,11 @@ describe.skipIf(process.platform !== "darwin")("keychain round trip on a temp ke
       execFileSync("security", ["unlock-keychain", "-p", "apinj-test", kc]);
       const run = (args: string[]) => { argv.push(args); return execFileSync("security", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); };
       const io = { keychain: kc, run };
-      expect(keychainHasTotp("example", io)).toBe(false);
-      keychainStoreTotp({ name: "example", account: "alice@example.com", origin: ENROL, seed: SEED, fill: ["https://verify.example.org"] }, io);
-      expect(keychainHasTotp("example", io)).toBe(true);
-      expect(keychainTotpEntry("example", io)).toEqual({ origin: ENROL, fill: ["https://verify.example.org"] });
-      expect(keychainTotpSeed("example", io)).toBe(SEED);
+      expect(await keychainHasTotp("example", io)).toBe(false);
+      await keychainStoreTotp({ name: "example", account: "alice@example.com", origin: ENROL, seed: SEED, fill: ["https://verify.example.org"] }, io);
+      expect(await keychainHasTotp("example", io)).toBe(true);
+      expect(await keychainTotpEntry("example", io)).toEqual({ origin: ENROL, fill: ["https://verify.example.org"] });
+      expect(await keychainTotpSeed("example", io)).toBe(SEED);
       for (const a of argv) expect(a.join(" ")).not.toContain(SEED);
     } finally {
       try { execFileSync("security", ["delete-keychain", kc]); } catch { /* already gone */ }

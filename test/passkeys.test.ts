@@ -191,7 +191,7 @@ test("login: adds the stored credential, waits for the assertion, persists the n
 test("login: origin mismatch refuses before consent and before the key is read", async () => {
   let reads = 0;
   const m = mk({ origin: "https://evil.example.net" });
-  const base = m.d.lookup("ex")!;
+  const base = (await m.d.lookup("ex"))!;
   m.d.lookup = () => ({ ...base, getRecord: () => { reads++; return base.getRecord(); } });
   const r = await passkeyLogin({ tabId: "T", name: "ex", selector: "#login" }, m.d);
   expect(r).toEqual({ used: false, reason: "origin_mismatch" });
@@ -203,7 +203,7 @@ test("login: origin mismatch refuses before consent and before the key is read",
 test("login: consent denied refuses and reads no key", async () => {
   let reads = 0;
   const m = mk({}, { confirm: async () => false });
-  const base = m.d.lookup("ex")!;
+  const base = (await m.d.lookup("ex"))!;
   m.d.lookup = () => ({ ...base, getRecord: () => { reads++; return base.getRecord(); } });
   const r = await passkeyLogin({ tabId: "T", name: "ex" }, m.d);
   expect(r).toEqual({ used: false, reason: "user_denied" });

@@ -124,7 +124,7 @@ test("the password read happens exactly once, and only when getSecret() is calle
   const s = spyRun((a) => (a.includes("-w") ? "hunter2\n" : ATTRS));
   const cred = await keychainLookup("mybank", { run: s.run });
   expect(s.pwReads()).toBe(0);
-  expect(cred!.getSecret()).toBe("hunter2");
+  expect(await cred!.getSecret()).toBe("hunter2");
   expect(s.pwReads()).toBe(1);
 });
 
@@ -138,7 +138,7 @@ test("an entry that vanishes between lookup and getSecret is a fault, not an emp
   const s = spyRun((a) => { if (a.includes("-w")) throw notFound(); return ATTRS; });
   const cred = await keychainLookup("mybank", { run: s.run });
   let err: any;
-  try { cred!.getSecret(); } catch (e) { err = e; }
+  try { await cred!.getSecret(); } catch (e) { err = e; }
   expect(err).toBeInstanceOf(CdpError);
   expect(err.code).toBe("vault_error");
 });
@@ -147,33 +147,33 @@ test("a denied password read throws vault_locked and returns no string", async (
   const s = spyRun((a) => { if (a.includes("-w")) throw denied(); return ATTRS; });
   const cred = await keychainLookup("mybank", { run: s.run });
   let err: any;
-  try { cred!.getSecret(); } catch (e) { err = e; }
+  try { await cred!.getSecret(); } catch (e) { err = e; }
   expect(err?.code).toBe("vault_locked");
 });
 
 // ── Finding 3: a TOTP vault FAULT is not a missing seed ─────────────────────
 
-test("keychainHasTotp: absent seed is false, present seed is true", () => {
-  expect(keychainHasTotp("mybank", { run: () => { throw notFound(); } })).toBe(false);
-  expect(keychainHasTotp("mybank", { run: () => "attrs" })).toBe(true);
+test("keychainHasTotp: absent seed is false, present seed is true", async () => {
+  expect(await keychainHasTotp("mybank", { run: () => { throw notFound(); } })).toBe(false);
+  expect(await keychainHasTotp("mybank", { run: () => "attrs" })).toBe(true);
 });
 
-test("keychainHasTotp THROWS vault_locked on a denied keychain — never has_totp:false", () => {
+test("keychainHasTotp THROWS vault_locked on a denied keychain, never has_totp:false", async () => {
   let err: any;
-  try { keychainHasTotp("mybank", { run: () => { throw denied(); } }); } catch (e) { err = e; }
+  try { await keychainHasTotp("mybank", { run: () => { throw denied(); } }); } catch (e) { err = e; }
   expect(err).toBeInstanceOf(CdpError);
   expect(err.code).toBe("vault_locked");
 });
 
-test("keychainTotpSeed: absent seed is null, present seed is trimmed", () => {
-  expect(keychainTotpSeed("mybank", { run: () => { throw notFound(); } })).toBe(null);
-  expect(keychainTotpSeed("mybank", { run: () => "JBSWY3DPEHPK3PXP\n" })).toBe("JBSWY3DPEHPK3PXP");
-  expect(keychainTotpSeed("mybank", { run: () => "  \n" })).toBe(null); // empty entry is a miss
+test("keychainTotpSeed: absent seed is null, present seed is trimmed", async () => {
+  expect(await keychainTotpSeed("mybank", { run: () => { throw notFound(); } })).toBe(null);
+  expect(await keychainTotpSeed("mybank", { run: () => "JBSWY3DPEHPK3PXP\n" })).toBe("JBSWY3DPEHPK3PXP");
+  expect(await keychainTotpSeed("mybank", { run: () => "  \n" })).toBe(null); // empty entry is a miss
 });
 
-test("keychainTotpSeed THROWS vault_locked on a denied keychain — never no_totp", () => {
+test("keychainTotpSeed THROWS vault_locked on a denied keychain, never no_totp", async () => {
   let err: any;
-  try { keychainTotpSeed("mybank", { run: () => { throw denied(); } }); } catch (e) { err = e; }
+  try { await keychainTotpSeed("mybank", { run: () => { throw denied(); } }); } catch (e) { err = e; }
   expect(err).toBeInstanceOf(CdpError);
   expect(err.code).toBe("vault_locked");
 });
@@ -195,7 +195,7 @@ test("keychainSecret reads the plaintext exactly once, only when asked", async (
   const s = spyRun((a) => (a.includes("-w") ? "123456789\n" : SECRET_ATTRS));
   const e = await keychainSecret("ssn-full", { run: s.run });
   expect(s.pwReads()).toBe(0);
-  expect(e!.getSecret()).toBe("123456789");
+  expect(await e!.getSecret()).toBe("123456789");
   expect(s.pwReads()).toBe(1);
 });
 
@@ -226,7 +226,7 @@ test("keychainSecret: an entry that vanishes between lookup and read is a fault"
   const s = spyRun((a) => { if (a.includes("-w")) throw notFound(); return SECRET_ATTRS; });
   const e = await keychainSecret("ssn-full", { run: s.run });
   let err: any;
-  try { e!.getSecret(); } catch (x) { err = x; }
+  try { await e!.getSecret(); } catch (x) { err = x; }
   expect(err?.code).toBe("vault_error");
 });
 

@@ -106,18 +106,18 @@ describe("the security-shaped answers keychain.ts relies on", () => {
     expect(isItemNotFound(e)).toBe(false);
   });
   test("keychain.ts round-trips a login, a TOTP seed and a Bitwarden master password", async () => {
-    keychainStore({ name: "bank", origin: "https://bank.example", username: "alice", password: 'p"w\\x y' }, {}, io());
-    expect(keychainExisting("bank", io())).toEqual({ account: "alice" });
+    await keychainStore({ name: "bank", origin: "https://bank.example", username: "alice", password: 'p"w\\x y' }, {}, io());
+    expect(await keychainExisting("bank", io())).toEqual({ account: "alice" });
     const c = await keychainLookup("bank", io());
     expect(c?.origin).toBe("https://bank.example");
-    expect(c?.getSecret()).toBe('p"w\\x y');
+    expect(await c?.getSecret()).toBe('p"w\\x y');
     // The registrable-domain check needs a real public suffix, so .com here.
-    keychainStoreTotp({ name: "alice", account: "alice", origin: "https://login.mybank.com", seed: "JBSWY3DPEHPK3PXP" }, io());
-    expect(keychainTotpNameForLogin("www.mybank.com", "alice", "https://www.mybank.com", io())).toBe("alice");
-    expect(keychainTotpNameForLogin("www.mybank.com", "alice", "https://other.com", io())).toBe(null);
-    expect(keychainTotpSeed("alice", io())).toBe("JBSWY3DPEHPK3PXP");
+    await keychainStoreTotp({ name: "alice", account: "alice", origin: "https://login.mybank.com", seed: "JBSWY3DPEHPK3PXP" }, io());
+    expect(await keychainTotpNameForLogin("www.mybank.com", "alice", "https://www.mybank.com", io())).toBe("alice");
+    expect(await keychainTotpNameForLogin("www.mybank.com", "alice", "https://other.com", io())).toBe(null);
+    expect(await keychainTotpSeed("alice", io())).toBe("JBSWY3DPEHPK3PXP");
     store.add({ service: "apinj-bw:main", account: "me", comment: "", secret: "bw-master" }, false);
-    expect(keychainBwMasterPassword("main", { run: io().run })).toBe("bw-master");
+    expect(await keychainBwMasterPassword("main", { run: io().run })).toBe("bw-master");
   });
 });
 

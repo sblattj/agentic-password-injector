@@ -27,6 +27,7 @@
     "bun"
   ],
   "files": [
+    "dist",
     "src",
     "docs/keychain-setup.md",
     "docs/linux-secret-store.md",
@@ -37,6 +38,8 @@
     "bun": ">=1.1.0"
   },
   "scripts": {
+    "build": "bun build ./src/mcp.ts --target=bun --outfile=dist/mcp.js",
+    "prepack": "bun run build",
     "mcp": "bun run ./src/mcp.ts",
     "test": "bun test",
     "typecheck": "tsc --noEmit",
