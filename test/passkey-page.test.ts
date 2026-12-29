@@ -1,7 +1,7 @@
 // The passkey page that waits for a security window nobody answers, in a fresh browser.
 // The real driver, the real page expressions and the real wiring of accounts/login.ts run
 // against a small fake browser: made-up pages, a virtual clock, and a navigator.credentials
-// whose own get() never settles. On a version without the fix the same tests drive the old wiring.
+// whose own get() never settles. A reload can land late, and a tab can stop answering. On a version without the fix the same tests drive the old wiring.
 import { expect, test } from "bun:test";
 import * as D from "../src/accounts/drive.ts";
 import * as L from "../src/accounts/login.ts";
@@ -11,7 +11,7 @@ const PW = "https://login.example.com", IDP = "https://login.example.net", APPRO
 const USER = "me@example.com";
 
 interface El { text?: string; id?: string; type?: string; name?: string; aria?: string; go?: string; testId?: string }
-interface Doc { page: string; at: number; asked?: "pending" | "refused" | "used"; win: any; CC: any }
+interface Doc { page: string; at: number; loader: string; asked?: "pending" | "refused" | "used"; win: any; CC: any }
 interface PageDef {
   origin: string; path: string; body: string;
   /** Asks for a passkey on load, or `create`s one. */
@@ -29,11 +29,11 @@ const WAITING = "Signing in with your passkey\nYour device is opening a security
 const refusedAfter = (ms: number, els: El[]) => (d: Doc, now: number) => (d.asked === "refused" && now - d.at >= ms ? els : []);
 const passkey: PageDef = { origin: IDP, path: "/common/fido/get", body: WAITING, asks: "get", els: refusedAfter(0, [link("Sign in another way", "methods")]) };
 
-function browser(over: Record<string, PageDef> = {}, o: { start?: string; breakSend?: (method: string, expr: string, n: number) => boolean } = {}) {
+function browser(over: Record<string, PageDef> = {}, o: { start?: string; breakSend?: (method: string, expr: string, n: number) => boolean; reloadMs?: number; wedged?: (method: string) => boolean; timeoutMs?: number } = {}) {
   const pages: Record<string, PageDef> = { username, passkey, methods, password, signedin, approved, ...over };
-  let t = 0, scripts: { id: string; source: string }[] = [], ids = 0, sends = 0;
+  let t = 0, scripts: { id: string; source: string }[] = [], ids = 0, sends = 0, loads = 0, cap = Infinity;
   const timers: { at: number; fn: () => void }[] = [];
-  const st = { created: 0, used: 0, reloads: 0, clicks: [] as string[], typed: [] as string[], logs: [] as string[], armedWhenTyped: [] as boolean[], armedOn: new Set<string>(), reloadedAfterTyping: 0 };
+  const st = { created: 0, used: 0, reloads: 0, clicks: [] as string[], wrong: [] as string[], typed: [] as string[], logs: [] as string[], armedWhenTyped: [] as boolean[], armedOn: new Set<string>(), reloadedAfterTyping: 0, endedAfter: 0 };
   let doc: Doc;
   const evalIn = (expr: string) => {
     const p = pages[doc.page]!;
@@ -54,7 +54,7 @@ function browser(over: Record<string, PageDef> = {}, o: { start?: string; breakS
   };
   const armed = () => { const C = doc.CC.prototype; return C.get !== C.nativeGet || C.create !== C.nativeCreate || Object.getOwnPropertyNames(doc.win).some((k) => k.startsWith("__apinj")); };
   function load(page: string) {
-    if (!pages[page]) throw new Error(`went to ${page}`);
+    if (!pages[page]) { st.wrong.push(page); throw new Error(`went to ${page}`); } // the driver swallows click errors: `clean` looks at this
     class CC {}
     const P: any = CC.prototype;
     P.nativeGet = function () { return new Promise(() => {}); }; // the security window that never opens
@@ -62,7 +62,7 @@ function browser(over: Record<string, PageDef> = {}, o: { start?: string; breakS
     Object.defineProperty(P, "get", { value: P.nativeGet, configurable: true, writable: true, enumerable: true });
     Object.defineProperty(P, "create", { value: P.nativeCreate, configurable: true, writable: true, enumerable: true });
     const win: any = {}; win.top = win;
-    doc = { page, at: t, win, CC };
+    doc = { page, at: t, win, CC, loader: `L${++loads}` };
     for (const s of scripts) evalIn(s.source);
     if (armed()) st.armedOn.add(pages[page]!.origin);
     const asks = pages[page]!.asks;
@@ -76,10 +76,17 @@ function browser(over: Record<string, PageDef> = {}, o: { start?: string; breakS
     const own: string[] = [];
     const send = (async (method: string, params: any = {}) => {
       if (o.breakSend?.(method, params.expression ?? "", ++sends)) throw new Error("connection lost");
+      if (o.wedged?.(method)) { t = Math.min(t + 15_000, Math.max(t, cap)); throw new Error("cdp_timeout"); }
+      if (method === "Page.getFrameTree") return { frameTree: { frame: { loaderId: doc.loader } } };
       if (method === "Runtime.evaluate") return { result: { value: evalIn(params.expression) } };
       if (method === "Page.addScriptToEvaluateOnNewDocument") { const id = `S${++ids}`; scripts.push({ id, source: params.source }); own.push(id); return { identifier: id }; }
       if (method === "Page.removeScriptToEvaluateOnNewDocument") { scripts = scripts.filter((s) => s.id !== params.identifier); return {}; }
-      if (method === "Page.reload") { st.reloads++; if (st.typed.some((x) => x !== "username")) st.reloadedAfterTyping++; load(doc.page); return {}; }
+      if (method === "Page.reload") {
+        st.reloads++;
+        const land = () => { if (st.typed.some((x) => x !== "username")) st.reloadedAfterTyping++; load(doc.page); };
+        o.reloadMs ? timers.push({ at: t + o.reloadMs, fn: land }) : land();
+        return {};
+      }
       if (method === "Page.enable") return {};
       throw new Error(`unexpected ${method}`);
     }) as Send;
@@ -93,6 +100,12 @@ function browser(over: Record<string, PageDef> = {}, o: { start?: string; breakS
       for (const x of timers.splice(0)) x.at <= t ? x.fn() : timers.push(x);
       for (let i = 0; i < 5; i++) await Promise.resolve();
     },
+    // Only a tab that stopped answering uses time up here, and then no more than allowed.
+    within: async <T>(fn: () => Promise<T>, ms: number): Promise<T> => {
+      if (ms <= 0) throw new Error("out of time");
+      const was = cap; cap = Math.min(cap, t + ms);
+      try { return await fn(); } finally { cap = was; }
+    },
   };
   const type = (what: string) => async () => { st.typed.push(what); st.armedWhenTyped.push(armed()); return { filled: true }; };
   const BUTTONS = [...new Set([...D.SIGNIN_BUTTONS, ...D.APPROVE_BUTTONS])];
@@ -103,15 +116,16 @@ function browser(over: Record<string, PageDef> = {}, o: { start?: string; breakS
   });
   const make = (L as Record<string, any>).pageDeps as ((...a: unknown[]) => any) | undefined;
   const d: D.DriverDeps = {
-    ...(make ? make(onTab, [PW, IDP], clock) : old()),
+    ...(make ? make(onTab, { signinOrigin: PW, signinAltOrigins: [IDP] }, clock) : old()),
     fill: (f) => type(f)(), totp: type("totp"), finished: () => doc.page === "approved", log: (l) => st.logs.push(l),
   };
-  const run = (hasTotp = false) => D.drive(d, { signinOrigin: PW, signinAltOrigins: [IDP], approveOrigins: [APPROVE], timeoutMs: 300_000, hasTotp, expectUser: USER });
+  const run = (hasTotp = false) => D.drive(d, { signinOrigin: PW, signinAltOrigins: [IDP], approveOrigins: [APPROVE], timeoutMs: o.timeoutMs ?? 300_000, hasTotp, expectUser: USER });
   return { run, d, st, armed, scripts: () => scripts.length, elapsed: () => t, page: () => doc.page, onTab, clock, evalIn, ask: (k: "get" | "create", a: unknown) => (new doc.CC() as any)[k](a) };
 }
 
 /** Nothing left armed, no passkey used or made, no secret sent twice, nothing refused outside the IdP. */
 function clean(b: ReturnType<typeof browser>) {
+  expect(b.st.wrong).toEqual([]);
   expect({ armed: b.armed(), scripts: b.scripts(), armedWhenTyped: b.st.armedWhenTyped.includes(true), created: b.st.created, used: b.st.used, reloadedAfterTyping: b.st.reloadedAfterTyping })
     .toEqual({ armed: false, scripts: 0, armedWhenTyped: false, created: 0, used: 0, reloadedAfterTyping: 0 });
   expect(b.st.typed.filter((x) => x === "password").length).toBeLessThanOrEqual(1);
@@ -263,11 +277,11 @@ test("sign-in without any passkey page: nothing reloaded, armed or clicked beyon
 
 test("a connection that breaks at any point of a decline leaves nothing armed", async () => {
   const seen = new Set<string>();
-  for (let at = 1; at <= 14; at++) {
+  for (let at = 1; at <= 20; at++) {
     let on = false, n = 0;
     const b = browser({}, { start: "passkey", breakSend: (m) => { if (!on) return false; if (++n === at) { seen.add(m); return true; } return false; } });
     const decline = b.d.decline!;
-    b.d.decline = async (ms) => { on = true; try { return await decline(ms); } finally { on = false; } };
+    b.d.decline = async (ms, ways) => { on = true; try { return await decline(ms, ways); } finally { on = false; } };
     const r = await b.run();
     if (!r.ok) expect(r.reason).toStartWith("passkey_");
     clean(b);
@@ -303,4 +317,176 @@ test("while refusing, other kinds of saved login still reach the browser's own f
   expect(b.st.created).toBe(1);
   expect(b.evalIn(OFF_EXPR)).toBe(true);
   expect(b.armed()).toBe(false);
+});
+
+const toCode = (from: PageDef): PageDef => ({ ...from, els: () => [{ type: "tel", name: "otc" }, { text: "Verify", go: "approved" }] });
+const otp: PageDef = toCode({ origin: PW, path: "/common/login", body: "Enter code", els: () => [] });
+const push: PageDef = { origin: PW, path: "/common/login", body: "Approve sign in request", els: () => [link("Use your password", "password"), link("I can't use my Microsoft Authenticator app right now", "otp")] };
+
+test("a reload that lands late: a password box that shows up before it is not typed into", async () => {
+  // The old document turns into a password view by itself, just as the reload is on its way.
+  let reloads = () => 0, first: Doc | undefined;
+  const b = browser({ passkey: { ...passkey, origin: PW, els: (d) => (first ??= d) !== d ? refusedAfter(0, [link("Sign in another way", "methods")])(d, d.at) : reloads() ? [{ type: "password", name: "passwd" }, { text: "Sign in", go: "signedin" }] : [] } }, { reloadMs: 1_500 });
+  reloads = () => b.st.reloads;
+  expect(await b.run()).toEqual({ ok: true });
+  expect(b.st.typed).toEqual(["username", "password"]);
+  expect(b.st.clicks).toContain("methods:use my password");
+  clean(b);
+});
+
+test("a tab that stops answering at any point: the run ends in time, and nothing is typed while a page may be armed", async () => {
+  let decided = 0, late = 0;
+  for (const hasTotp of [false, true]) for (let at = 1; at <= 70; at++) {
+    let n = 0;
+    const b = browser({ passkey: { ...passkey, els: refusedAfter(3_000, [link("Sign in another way", "methods")]) } }, { timeoutMs: 60_000, wedged: () => ++n >= at });
+    const r = await b.run(hasTotp);
+    if (!r.ok && r.reason.startsWith("passkey_")) decided++;
+    late = Math.max(late, b.elapsed() - 60_000);
+    expect(b.st.armedWhenTyped).not.toContain(true);
+    if (b.armed()) expect(r).toMatchObject({ ok: false, reason: "passkey_decline_not_undone" });
+  }
+  expect(decided).toBeGreaterThan(5);
+  // One round of the driver's own calls (15s each) was the overrun before there was a decline.
+  expect(late).toBeLessThanOrEqual(60_000);
+});
+
+test("a tab that stops answering during a decline costs at most its wait plus the undo time", async () => {
+  for (let at = 1; at <= 40; at++) {
+    let n = 0;
+    const b = browser({ passkey: { ...passkey, els: () => [] } }, { start: "passkey", wedged: () => ++n >= at });
+    const t0 = b.elapsed();
+    await b.d.decline!(8_000, ["sign in another way"]);
+    expect(b.elapsed() - t0).toBeLessThanOrEqual(8_000 + D.UNDO_MS + 250);
+  }
+});
+
+test("with no time left for a decline and its undo, the page is not loaded again", async () => {
+  const b = browser({}, { start: "passkey", timeoutMs: 13_000 });
+  expect(await b.run()).toEqual({ ok: false, reason: "timeout", origin: IDP });
+  expect(b.st.reloads).toBe(0);
+  const c = browser({ passkey: { ...passkey, els: () => [] } }, { start: "passkey", timeoutMs: 20_000 });
+  expect((await c.run()).ok).toBe(false);
+  expect(c.st.reloads).toBe(1);
+  expect(c.elapsed()).toBeLessThanOrEqual(20_000);
+  clean(c);
+});
+
+test("one lost answer after the reload does not use up the wait", async () => {
+  let n = 0, reloaded = false;
+  const b = browser({}, { start: "passkey", wedged: (m) => { if (m === "Page.reload") reloaded = true; return reloaded && m === "Page.getFrameTree" && ++n === 1; } });
+  expect(await b.d.decline!(8_000, ["sign in another way"])).toEqual({ ok: true });
+  expect(n).toBeGreaterThan(1);
+  clean(b);
+});
+
+test("the real clock gives up on a call that never answers, and does not start one without time", async () => {
+  const { realClock } = await import("../src/accounts/passkey.ts");
+  let started = 0;
+  const never = () => { started++; return new Promise<never>(() => {}); };
+  await expect(realClock.within(never, 20)).rejects.toThrow("out of time");
+  await expect(realClock.within(never, 0)).rejects.toThrow("out of time");
+  expect(started).toBe(1);
+  expect(await realClock.within(async () => 7, 1_000)).toBe(7);
+});
+
+test("a copy of the refusing function that the page kept stops refusing once it is undone", async () => {
+  const { refuseExpr, OFF_EXPR } = await import("../src/accounts/passkey.ts");
+  const b = browser({}, { start: "passkey" });
+  b.evalIn(refuseExpr([IDP]));
+  const kept = b.evalIn("CredentialsContainer.prototype.create");
+  expect(b.evalIn(OFF_EXPR)).toBe(true);
+  await kept({ publicKey: {} });
+  expect(b.st.created).toBe(1); // reached the browser's own
+});
+
+test("only the top page refuses, never a frame in it", async () => {
+  const { refuseExpr } = await import("../src/accounts/passkey.ts");
+  const b = browser({}, { start: "passkey" });
+  b.evalIn("(window.top={},0)");
+  b.evalIn(refuseExpr([IDP]));
+  expect(b.armed()).toBe(false);
+});
+
+test("a tab that moved to another host just before the decline is not loaded again", async () => {
+  let origin = IDP;
+  const b = browser({ passkey: { ...passkey, get origin() { return origin; } } }, { start: "passkey" });
+  const decline = b.d.decline!;
+  b.d.decline = async (ms, ways) => { origin = "https://evil.example"; return decline(ms, ways); };
+  expect((await b.run()).ok).toBe(false);
+  expect(b.st.reloads).toBe(0);
+});
+
+test("a passkey page after a code is never loaded again", async () => {
+  const b = browser({ otp: { ...otp, els: () => [{ type: "tel", name: "otc" }, { text: "Verify", go: "passkey" }] } }, { start: "otp" });
+  expect(await b.run(true)).toEqual({ ok: false, reason: "stuck_on_passkey", origin: IDP });
+  expect(b.st.typed).toEqual(["totp"]);
+  expect(b.st.reloads).toBe(0);
+});
+
+test("the check runs again right before a code too", async () => {
+  const b = browser({ methods: { ...methods, body: "Other", els: () => [link("Use a verification code", "otp")] }, otp });
+  b.d.declineOff = async () => false;
+  expect(await b.run(true)).toEqual({ ok: false, reason: "passkey_decline_not_undone", origin: PW });
+  expect(b.st.typed).toEqual(["username"]);
+});
+
+test("a push page that follows a passkey page goes to a code after the wait, not to the password", async () => {
+  const b = browser({ passkey: { ...passkey, els: refusedAfter(0, [link("Sign in another way", "push")]) }, push, otp });
+  expect(await b.run(true)).toEqual({ ok: true });
+  expect(b.st.clicks).toContain("push:i can't use my microsoft authenticator app right now");
+  expect(b.st.typed).toEqual(["username", "totp"]);
+  clean(b);
+});
+
+test("a push page that follows a passkey page and only offers the password is waited out", async () => {
+  const b = browser({ passkey: { ...passkey, els: refusedAfter(0, [link("Sign in another way", "push")]) }, push: { ...push, els: () => [link("Use your password", "password"), link("Use another way", "methods")] } });
+  expect(await b.run(true)).toEqual({ ok: false, reason: "timeout", origin: PW });
+  expect(b.st.clicks).toEqual(["username:next", "passkey:sign in another way"]);
+  clean(b);
+});
+
+test("a second-factor page the driver does not know is still left for a code after a passkey page", async () => {
+  const b = browser({
+    passkey: { ...passkey, els: () => [link("Sign in another way", "password")] },
+    password: { ...password, els: () => [{ type: "password", name: "passwd" }, { text: "Sign in", go: "second" }] },
+    second: { origin: PW, path: "/common/x", body: "Check your phone", els: () => [link("I can't use my Microsoft Authenticator app right now", "otp")] }, otp,
+  });
+  expect(await b.run(true)).toEqual({ ok: true });
+  expect(b.st.typed).toEqual(["username", "password", "totp"]);
+  clean(b);
+});
+
+test("a bridge page whose Back comes late is left by Back, not by its other link", async () => {
+  const b = browser({
+    passkey: { ...passkey, path: "/organizations/bridge/fido", els: (d, now) => [link("Sign in another way", "bad:deadend"), ...(now - d.at >= 4_000 ? [{ id: "idBtn_Back", aria: "Back", go: "password" }] : [])] },
+  });
+  expect(await b.run(true)).toEqual({ ok: true });
+  expect(b.st.reloads).toBe(0);
+  clean(b);
+});
+
+test("on a declined bridge page a better way than Back is waited for a little", async () => {
+  const b = browser({ passkey: { ...passkey, path: "/organizations/bridge/fido", els: (d, now) => d.asked !== "refused" ? [] : [{ id: "idBtn_Back", aria: "Back", go: "bad:loop" }, ...(now - d.at >= 3_000 ? [link("Sign in another way", "methods")] : [])] } });
+  expect(await b.run()).toEqual({ ok: true });
+  clean(b);
+});
+
+test("a way out the driver would not take without a stored code does not count as one", async () => {
+  const b = browser({ passkey: { ...passkey, els: refusedAfter(0, [link("Use a verification code", "otp")]) }, otp });
+  expect(await b.run()).toEqual({ ok: false, reason: "passkey_page_no_way_out", origin: IDP });
+  expect(b.st.reloads).toBe(1);
+  clean(b);
+});
+
+test("a declined page that leads straight to the approval page: its button is pressed", async () => {
+  const b = browser({ passkey: { ...passkey, els: refusedAfter(0, [link("Sign in another way", "confirm")]) }, confirm: { origin: APPROVE, path: "/", body: "Allow?", els: () => [{ text: "Confirm and continue", go: "approved" }] } });
+  expect(await b.run()).toEqual({ ok: true });
+  clean(b);
+});
+
+test("a password page reached by its own link is typed into, without asking for another way first", async () => {
+  const b = browser({ methods: { ...methods, body: "Other ways to sign in" }, password: { ...password, els: () => [...password.els({} as Doc, 0), link("Other ways to sign in", "methods")] } });
+  expect(await b.run(true)).toEqual({ ok: true });
+  expect(b.st.clicks).not.toContain("password:other ways to sign in");
+  clean(b);
 });

@@ -18,10 +18,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to sign in, which can come late, and goes on to the password. This never uses
   or creates a passkey, happens only on the sign-in's own origins and only
   before a password or code was typed, and is undone before one is typed.
+  When that cannot be confirmed, nothing is typed and the browser is closed
+  (`passkey_decline_not_undone`).
 - A passkey page with no way out ends as `passkey_page_no_way_out`, one that
-  keeps coming back as `passkey_page_loop`. The page is described in the log.
-- The passkey bridge page is also left by another way to sign in when it has no
-  Back.
+  keeps coming back as `passkey_page_loop` (`passkey_bridge_loop` when Back leads
+  to it again). The page is described in the log.
+- The passkey bridge page is also left by another way to sign in when Back is
+  missing or does not leave it.
 
 ### Changed
 

@@ -455,7 +455,8 @@ How it stays safe:
   the run (`passkey_page_no_way_out`, `passkey_page_loop`). For this, the
   passkey page's host must be the sign-in origin or listed as an extra one.
   Extra IdP origins (`login.signinAltOrigins`, for
-  example the IdP's passkey host) only get allowlisted link clicks, never typing.
+  example the IdP's passkey host) only get allowlisted link clicks and that
+  reload, never typing.
 - **Every keystroke goes through the gate.** `login` calls the same
   `fillCredential` / `fillTotp` the MCP tools use (`makeFillers`,
   `src/accounts/login.ts`): origin bound by the Keychain entry, `loaderId`

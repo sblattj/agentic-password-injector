@@ -67,7 +67,7 @@ async function signIn(mode: string) {
   const f = L.makeFillers(tab.id, "example.test", "fixture", deps);
   const clock = { sleep: (ms: number) => Bun.sleep(ms), now: () => Date.now() };
   // Before the fix there was no pageDeps: the same wiring by hand, so the old version can be run too.
-  const page = L.pageDeps ? L.pageDeps(onTab, [ID, IDP], clock) : {
+  const page = L.pageDeps ? L.pageDeps(onTab, { signinOrigin: ID, signinAltOrigins: [IDP] }) : {
     state: () => onTab((s) => D.readState(s, [...D.SIGNIN_BUTTONS])), click: (t: string) => onTab((s) => D.clickButton(s, t)).catch(() => false),
     back: () => onTab((s) => D.clickBack(s)).catch(() => false), ...clock,
   };

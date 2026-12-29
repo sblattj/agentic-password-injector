@@ -5,8 +5,8 @@ import { fillCredential, fillTotp, REAL_DEPS, type Deps } from "../tools.ts";
 import { keychainHasTotp, keychainLookup } from "../vault/keychain.ts";
 import type { FillResult } from "../gated.ts";
 import { homeOf, linkKeychains, type Account, type Registry } from "./config.ts";
-import { APPROVE_BUTTONS, PUSH_WAIT_MS, SIGNIN_BUTTONS, clickBack, clickButton, describePage, pickAccount, drive, readState, type DriveResult, type PageState } from "./drive.ts";
-import { declinePasskey, passkeyOff, type DeclineClock, type OnTab } from "./passkey.ts";
+import { APPROVE_BUTTONS, PUSH_WAIT_MS, SIGNIN_BUTTONS, clickBack, clickButton, describePage, findButton, pickAccount, drive, readState, type DriveResult, type PageState } from "./drive.ts";
+import { declinePasskey, passkeyOff, realClock, type DeclineClock, type OnTab } from "./passkey.ts";
 import { launchAccountBrowser, openTab, waitForFirstLoad } from "./browser.ts";
 import { startDeviceLogin, whoami, type Runner, realRunner } from "./kiro.ts";
 import { spawnSync } from "node:child_process";
@@ -27,16 +27,19 @@ export function makeFillers(tabRef: string, domain: string, credential: string, 
   };
 }
 
-/** What the driver does in the page. `origins`: the IdP's own, the only ones where a passkey request is declined. */
-export function pageDeps(onTab: OnTab, origins: string[], clock: DeclineClock) {
+/** What the driver does in the page. `at`: the IdP's own origins, the only ones where a passkey request is declined. */
+export function pageDeps(onTab: OnTab, at: { signinOrigin: string; signinAltOrigins: string[] }, clock: DeclineClock = realClock) {
+  const origins = [at.signinOrigin, ...at.signinAltOrigins];
   return {
     state: () => onTab<PageState | null>((s) => readState(s, [...new Set([...SIGNIN_BUTTONS, ...APPROVE_BUTTONS])])),
     click: (t: string) => onTab((s) => clickButton(s, t)).catch(() => false),
     back: () => onTab((s) => clickBack(s)).catch(() => false),
     pick: (u: string) => onTab((s) => pickAccount(s, u)).catch(() => false as const),
-    decline: (ms: number) => declinePasskey(onTab, origins, ms, clock),
+    find: (texts: string[]) => onTab((s) => findButton(s, texts)),
+    decline: (ms: number, ways: string[]) => declinePasskey(onTab, origins, ms, ways, clock),
     declineOff: () => passkeyOff(onTab, clock),
-    ...clock,
+    sleep: clock.sleep,
+    now: clock.now,
   };
 }
 
@@ -97,17 +100,19 @@ export async function loginAccount(r: Registry, name: string, o: LoginOptions): 
     proc.done.then((c) => { exited = c; });
 
     const onTab = <T>(fn: (send: Send) => Promise<T>) => resolveTarget(tabRef).then((t) => withConn(t.wsUrl, fn));
-    const signinOrigin = new URL(l.signinOrigin).origin, signinAltOrigins = (l.signinAltOrigins ?? []).map((u) => new URL(u).origin);
+    const at = { signinOrigin: new URL(l.signinOrigin).origin, signinAltOrigins: (l.signinAltOrigins ?? []).map((u) => new URL(u).origin) };
     const res: DriveResult = await drive({
-      ...pageDeps(onTab, [signinOrigin, ...signinAltOrigins], { sleep: (ms) => Bun.sleep(ms), now: () => Date.now() }),
+      ...pageDeps(onTab, at),
       fill: fillers.fill,
       totp: fillers.totp,
       reopenDevice: () => onTab((s) => s("Page.navigate", { url: flow.url })).then(() => undefined, () => undefined),
       finished: () => exited !== undefined,
       log: o.log,
       onPush: (n) => { if (n) reportNumber(n, o.log); },
-    }, { signinOrigin, signinAltOrigins, approveOrigins, timeoutMs: timeoutS * 1000, pushWaitMs: pushWaitMs(), hasTotp: await keychainHasTotp(l.credential), expectUser: expect });
+    }, { ...at, approveOrigins, timeoutMs: timeoutS * 1000, pushWaitMs: pushWaitMs(), hasTotp: await keychainHasTotp(l.credential), expectUser: expect });
 
+    // The page may still refuse passkeys: close the browser now, look at nothing more.
+    if (!res.ok && res.reason === "passkey_decline_not_undone") return res;
     if (!res.ok && /^(stuck_on_|passkey_)/.test(res.reason)) {
       const seen = await onTab(describePage).catch(() => "");
       if (seen) o.log(`page it stopped on: ${seen}`);

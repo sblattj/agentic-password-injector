@@ -13,7 +13,8 @@ const ALL_FN =
 // account fact. This module never sees the password or a one-time code: it asks
 // `fill("password")` / `totp()` and gets back {filled, reason?}.
 //
-// What it does by itself is CLICK, and only on the two origins it was given
+// What it does by itself is CLICK (and load a waiting passkey page again, see
+// `decline`), and only on the origins it was given
 // (the IdP's sign-in origin and the device-approval origins), only on buttons
 // whose visible text is on a short allowlist. Anything else is waited out and,
 // if it persists, reported by origin.
@@ -22,8 +23,8 @@ const ALL_FN =
 /** `push`: the IdP waits for an authenticator-app approval; `number` is the one to match, if shown. */
 /** `picker`: the IdP lists several remembered accounts ("Pick an account"); one must be chosen explicitly. */
 /**
- * `bridge`: Entra's /bridge/fido page after the picker ("Face, fingerprint, PIN or security key"). Its only
- * way out is Back, to the picker; picking the same account again then lands on /fido/get (a `passkey` page).
+ * `bridge`: Entra's /bridge/fido page after the picker ("Face, fingerprint, PIN or security key"). Its
+ * usual way out is Back, to the picker; picking the same account again then lands on /fido/get (a `passkey` page).
  */
 /** `credpicker`: "Choose a way to sign in" (a method list). Only "Use my password" is chosen there. */
 /**
@@ -44,11 +45,13 @@ export interface DriverDeps {
   /** On the passkey bridge page only: click its icon-only Back. Falls back to click("back") when absent. */
   back?: () => Promise<boolean>;
   /**
-   * On a passkey page: load it again with its passkey request refused, wait up to `waitMs` for a way out, and
-   * leave nothing behind. Never uses or creates a passkey. Only called before a password or code was typed.
+   * On a passkey page: load it again with its passkey request refused, wait up to `waitMs` for one of `ways`
+   * (or the bridge page's Back), and undo the refusal, within UNDO_MS more. Never uses or creates a passkey. Only called before a password or code was typed.
    */
-  decline?: (waitMs: number) => Promise<{ ok: true } | { ok: false; reason: string }>;
-  /** True when nothing `decline` put in the page is left. Asked right before a password or code is typed. */
+  decline?: (waitMs: number, ways: string[]) => Promise<{ ok: true } | { ok: false; reason: string }>;
+  /** Read-only: the first of `texts` on the page, else "". Without it every label costs its own click try. */
+  find?: (texts: string[]) => Promise<string>;
+  /** True when nothing `decline` put in the page still acts. Asked right before a password or code is typed. */
   declineOff?: () => Promise<boolean>;
   /** On an account picker: click the tile for `user`, else "use another account". Never another tile. */
   pick?: (user: string) => Promise<"tile" | "other" | false>;
@@ -70,7 +73,10 @@ export interface DriverDeps {
 
 export interface DriveOptions {
   signinOrigin: string;
-  /** More origins of the same IdP where only allowlisted links are clicked, never typed into. */
+  /**
+   * More origins of the same IdP, never typed into: only allowlisted links are clicked there, and a
+   * waiting passkey page is loaded again with its request refused.
+   */
   signinAltOrigins?: string[];
   /** Where the device code is approved: the start-URL origin and the IdC region's sign-in origin. */
   approveOrigins: string[];
@@ -80,7 +86,7 @@ export interface DriveOptions {
    * How long a push (or number-match) page is waited on for the person to approve it
    * before a stored TOTP seed is used instead (default PUSH_WAIT_MS). The push already
    * went to their phone when that page loaded, so walking away from it at once only
-   * leaves an unanswered prompt behind. Passkey pages are still walked at once.
+   * leaves an unanswered prompt behind. Passkey pages are not waited on.
    */
   pushWaitMs?: number;
   /**
@@ -120,6 +126,8 @@ export const PASSWORD_WAY_LINKS = ["use my password", "use your password"];
 export const NO_PASSKEY_LINKS = ["sign in another way", "other ways to sign in", "use another way", "more ways to sign in", "try another way"];
 /** The longest one decline may wait for the page's way out. */
 export const DECLINE_WAIT_MS = 20_000;
+/** Time kept free for undoing a decline, at most used up when the tab stops answering. */
+export const UNDO_MS = 12_000;
 /** Passkey pages declined per run; one more ends it as `passkey_page_loop`. */
 export const MAX_DECLINES = 2;
 /** Reads of a passkey page with no way out before it is declined (about 3s: its links can come late). */
@@ -179,11 +187,17 @@ export function clickExpr(text: string): string {
     `if((b.innerText||b.value||'').trim().toLowerCase().replace(/[\u2018\u2019]/g,"'")===${JSON.stringify(text)}){b.click();return true}}return false})()`;
 }
 
-/** Read-only: is any of `texts` on the page, by the same rule clickExpr clicks by? */
-export function hasButtonExpr(texts: string[]): string {
-  return `(()=>{const vis=${VISIBLE_FN};const pierce=${ALL_FN};const want=${JSON.stringify(texts)};` +
-    `return pierce('button,input[type=submit],input[type=button],[role=button],[role=link],a,[data-value]').some(b=>vis(b)&&` +
-    `want.includes((b.innerText||b.value||'').trim().toLowerCase().replace(/[\u2018\u2019]/g,"'")))})()`;
+/** Read-only: the first of `texts` that is on the page, by the same rule clickExpr clicks by, else "". */
+export function findButtonExpr(texts: string[]): string {
+  return `(()=>{const vis=${VISIBLE_FN};const pierce=${ALL_FN};` +
+    `const on=new Set(pierce('button,input[type=submit],input[type=button],[role=button],[role=link],a,[data-value]').filter(vis)` +
+    `.map(b=>(b.innerText||b.value||'').trim().toLowerCase().replace(/[\u2018\u2019]/g,"'")));` +
+    `return ${JSON.stringify(texts)}.find(t=>on.has(t))||''})()`;
+}
+
+export async function findButton(send: Send, texts: string[]): Promise<string> {
+  const r = await send<{ result: { value?: string } }>("Runtime.evaluate", { expression: findButtonExpr(texts), returnByValue: true });
+  return r?.result?.value ?? "";
 }
 
 /**
@@ -262,7 +276,9 @@ export async function drive(d: DriverDeps, o: DriveOptions): Promise<DriveResult
   const clickOtherWay = async (): Promise<boolean> => {
     if (walkClicks >= MAX_WALK || codeChosen) return false;
     if (prevKind === "passkey" || prevKind === "bridge") leavingPasskey = true;
-    for (const t of otherWays()) {
+    const ways = otherWays();
+    const found = d.find ? await d.find(ways).catch(() => "") : undefined;
+    for (const t of found === undefined ? ways : ways.filter((w) => w === found)) {
       if (!(await d.click(t))) continue;
       walking = true;
       walkClicks++;
@@ -277,11 +293,14 @@ export async function drive(d: DriverDeps, o: DriveOptions): Promise<DriveResult
   /** Null when the page now offers a way out, else why the run ends. */
   const declinePage = async (origin: string): Promise<DriveResult | null> => {
     if (declines >= MAX_DECLINES) return { ok: false, reason: "passkey_page_loop", origin };
+    const left = deadline - d.now() - UNDO_MS;
+    if (left <= 0) return { ok: false, reason: "timeout", origin };
     declines++;
+    leavingPasskey = true;
     d.log?.(`passkey page on ${origin} is waiting for a security window: declining it, never using a passkey`);
-    const r = await d.decline!(Math.max(0, Math.min(DECLINE_WAIT_MS, deadline - d.now()))).catch(() => ({ ok: false as const, reason: "passkey_decline_failed" }));
+    const r = await d.decline!(Math.min(DECLINE_WAIT_MS, left), otherWays()).catch(() => ({ ok: false as const, reason: "passkey_decline_failed" }));
     if (!r.ok) return { ok: false, reason: r.reason, origin };
-    walking = leavingPasskey = true;
+    walking = true;
     bridgeBacks = 0;
     for (const k of [...seen.keys()]) if (/\|(passkey|bridge|unknown)\|/.test(k)) seen.delete(k);
     return null;
@@ -353,14 +372,15 @@ export async function drive(d: DriverDeps, o: DriveOptions): Promise<DriveResult
       continue;
     }
     if (s.kind === "bridge" && onFamily) {
-      // Entra's passkey bridge: Back is its only way out (to the picker). Bounded per visit and per run.
+      // Entra's passkey bridge: Back is its usual way out (to the picker). Bounded per visit and per run.
       if (arrived) {
         if (++bridgeVisits > MAX_BRIDGE_VISITS) return { ok: false, reason: "passkey_bridge_loop", origin: s.origin };
         bridgeBacks = 0;
         d.log?.(`passkey bridge page on ${s.origin}: going Back to the account picker, never using a passkey`);
       }
-      // After a decline the page has better ways out than Back, which can lead right back here.
-      if (declines > 0 && await clickOtherWay()) continue;
+      // Back first, as it leads to the picker. Another way only when Back did not do it, or after a
+      // decline, when Back can lead right back here.
+      if (mayDecline() && (declines > 0 || bridgeBacks >= MAX_BRIDGE_BACKS) && await clickOtherWay()) continue;
       if (bridgeBacks >= MAX_BRIDGE_BACKS && mayDecline()) {
         const ended = await declinePage(s.origin);
         if (ended) return ended;
@@ -370,7 +390,6 @@ export async function drive(d: DriverDeps, o: DriveOptions): Promise<DriveResult
       bridgeBacks++;
       const wentBack = await (d.back ? d.back() : d.click("back"));
       d.log?.(wentBack ? `chose: back (${bridgeBacks}/${MAX_BRIDGE_BACKS})` : `no Back button yet (${bridgeBacks}/${MAX_BRIDGE_BACKS})`);
-      if (!wentBack && await clickOtherWay()) continue;
       await d.sleep(1500);
       continue;
     }
@@ -471,7 +490,6 @@ export async function drive(d: DriverDeps, o: DriveOptions): Promise<DriveResult
       const r = await d.fill("password");
       if (!r.filled) return { ok: false, reason: `password_${r.reason ?? "not_filled"}`, origin: s.origin };
       passwordTyped++;
-      if (leavingPasskey) walking = false; // past the passkey page: "Stay signed in?" and the like are pressed again
       d.log?.("typed the password");
       await d.sleep(300);
       await pressFirst(d, ["sign in", "next", "verify"]);
@@ -491,7 +509,9 @@ export async function drive(d: DriverDeps, o: DriveOptions): Promise<DriveResult
       await d.sleep(2000);
       continue;
     }
-    if (s.kind === "button" && s.button && !walking) {
+    // Past a passkey page and the password, or already approving: "Stay signed in?" and the like are pressed again.
+    const pastPasskey = leavingPasskey && (passwordTyped > 0 || onApprove);
+    if (s.kind === "button" && s.button && (!walking || pastPasskey)) {
       const allowed = onSignin ? SIGNIN_BUTTONS : APPROVE_BUTTONS;
       if (allowed.includes(s.button)) {
         await d.click(s.button);
