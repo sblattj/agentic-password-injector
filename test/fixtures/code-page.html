@@ -1,0 +1,35 @@
+<!doctype html><meta charset="utf-8"><title>Sign in</title>
+<body><script>
+// Made-up pages: a method list, a page that asks for an app's code, and a push page. ?mode= picks one.
+const q = new URLSearchParams(location.search), mode = q.get("mode"), hide = q.get("hide");
+const CODE = "Enter the code displayed in the authenticator app on your mobile device\u200b";
+const PUSH = "Open your Authenticator app and approve the request. Enter the number if prompted.";
+const add = (tag, text, props = {}, to = document.body) => { const e = document.createElement(tag); if (text) e.textContent = text; Object.assign(e, props); if (props.css) e.style.cssText = props.css; to.append(e); return e; };
+const box = (form, name, props = {}) => add("input", "", { type: "tel", name, id: name, ...props }, form);
+const note = (what) => navigator.sendBeacon("/clicked-" + what);
+const HIDE = {
+  reader: "position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap", none: "display:none", path: "position:absolute;clip-path:inset(50%)",
+  letters: "font-size:0", clear: "opacity:0", away: "position:absolute;left:-9999px", closed: "height:0;overflow:hidden", unseen: "visibility:hidden",
+};
+if (location.pathname === "/c/list") {
+  let n = 0;
+  add("h1", "Verify your identity");
+  add("div", "Face, fingerprint, PIN or security key", { onclick: () => note("passkey") }).setAttribute("data-value", "k");
+  add("div", "Approve a request on my Microsoft Authenticator app", { onclick: () => note("push") }).setAttribute("data-value", "p");
+  add("div", "Use a verification code", { onclick: () => { if (++n >= Number(q.get("dead") ?? 0) + 1) location.href = "/c/code?mode=" + mode; } }).setAttribute("data-value", "c");
+  add("button", "Next");
+} else if (mode === "push") {
+  add("h1", "Approve sign in request"); add("div", PUSH); add("div", "42", { id: "idRichContext_DisplaySign" }); add("button", "Next", { onclick: () => note("next") });
+  if (hide) { add("div", CODE, {}, add("div", "", { css: HIDE[hide] })); add("div", CODE, { css: HIDE[hide] }); box(document.body, "zz9"); }
+} else {
+  add("h1", mode === "usual" ? "Enter code" : "Approve sign in request"); add("div", CODE);
+  if (hide) add("div", PUSH, { css: HIDE[hide] });
+  add("div", "Send an identity verification request to my Microsoft Authenticator app.", { onclick: () => note("push") });
+  const f = add("form", "", { method: "post", action: "/c/typed" });
+  if (mode === "usual") box(f, "otc", { id: "idTxtBx_SAOTCC_OTC", autocomplete: "one-time-code" });
+  if (/^(renamed|two|hidden)$/.test(mode)) box(f, "zz9", mode === "hidden" ? { css: HIDE.clear } : {});
+  if (mode === "two") box(f, "zz8", {}).focus();
+  if (mode === "late") setTimeout(() => box(f, "zz9"), 4000);
+  add("button", "Verify", {}, f);
+}
+</script>

@@ -21,6 +21,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A passkey page that was already open before the run began, or that could not be
   covered in time, is still loaded again, at most twice per run. When that ends
   on an error page, the reason is now `passkey_reload_error_page`.
+- **A method list that stays after "Use a verification code" was clicked no
+  longer ends the sign-in at once.** Seen once: the click had no effect and the
+  run ended as `stuck_on_passkey`. Why it had none is not proven; it came in the
+  same second the page was first read. The same choice is now made again after 4
+  seconds, 4 times in all, then the run ends as `code_choice_no_effect`. A push
+  or a passkey is never chosen instead.
+- **A code page with the heading "Approve sign in request" is no longer read as
+  a push page.** Seen once: it asked for the code shown in the authenticator app,
+  but was waited on as a push until the time ran out. The words the page shows
+  now decide, and hidden text does not count. When the code box has no name known
+  here, the code is typed only if the page has exactly one visible, usable text,
+  phone or number box, checked again right before typing. With no such box, or
+  several, or one that keeps changing, nothing is typed and the run ends after
+  30 seconds as `code_box_missing`, `code_box_ambiguous` or `code_box_changed`.
+- `apinj-accounts login` types a code only on the sign-in's own origin, checked
+  right before typing, also when the entry is stored for more places.
+- With a stored code, "Next" and the like are not pressed on a method list that
+  offers a code: the code is chosen instead. That button could send a push. A
+  page with only such a button is looked at twice before it is pressed, for 5
+  seconds under the heading "Verify your identity".
+- A code box or user name box that nobody can see no longer hides what a code page
+  is, and is not typed into while a known code box is in sight.
+- A push page that comes after the code was chosen ends the run after about 5
+  seconds as `push_after_code_choice`; it was waited on until the time ran out. A
+  push page before any choice is waited on as before.
+- A code is typed once per page. A page that still asks for it 8 seconds later
+  ends the run as `mfa_code_refused`; it was given a second code before.
 
 ### Changed
 
@@ -29,8 +56,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   other way to sign in is taken instead of a second Back.
 - While passkey requests are refused, the dialogs of a page are answered at
   once: a notice is accepted, a question is declined.
+- The log describes each kind of sign-in page once per origin, and the page a run
+  stopped on, also when a code was refused or the time ran out. It lists the
+  page's inputs (type, name, id, autocomplete, visible, enabled), never what is
+  in them; the account and long numbers are taken out. Before the code is chosen again, and before each new stop, it says
+  whether that choice was visible, enabled and on top.
+- A page with only the heading "Approve sign in request" is reported as a push
+  after 5 seconds instead of at once.
 - `DriverDeps` has a new optional `refuse`. A caller without it gets the
   reload, as in 0.22.2.
+- `DriverDeps` also has new optional `totpInto` and `choice`. A caller without
+  `totpInto` ends as `code_box_unnamed` on a code page whose box has no known name.
 
 ## [0.22.2] - 2026-12-29
 

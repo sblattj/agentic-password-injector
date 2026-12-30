@@ -1,7 +1,7 @@
 // test/live-accounts-passkey-page.ts: NOT part of `bun test`.
 //
 // The accounts sign-in on made-up pages (test/fixtures/passkey-page.html) whose passkey page waits
-// for a security window that never opens. The real driver, the real page wiring of accounts/login.ts
+// for a security window that never opens, and on made-up code and push pages (code-page.html). The real driver, the real page wiring of accounts/login.ts
 // and the real gated fills run against this script's OWN headless browser: a Playwright build (or
 // APINJ_LIVE_BROWSER) with its own port, temp profile and --use-mock-keychain, stopped on exit.
 // No real site, account, Keychain entry or passkey. The password is a sentinel.
@@ -29,6 +29,9 @@ function findBrowser(): string {
 
 const SENTINEL = "SENTINEL-passkey-page-0123456789", USER = "agent@example.test";
 const html = readFileSync(join(import.meta.dir, "fixtures/passkey-page.html"), "utf8");
+const codeHtml = readFileSync(join(import.meta.dir, "fixtures/code-page.html"), "utf8");
+let codes: Record<string, string>[] = []; // each form sent from a code page
+let clicked: string[] = [];
 let hits: string[] = [];
 let sent: string[] = [];
 let loads: string[] = []; // every request for the passkey page, as the server saw it
@@ -42,6 +45,9 @@ const server = Bun.serve({
         return new Response("<title>Error</title>The endpoint only accepts POST requests. Received a GET request.", { status: 405, headers: { "content-type": "text/html" } });
     }
     if (req.method === "POST" && /^\/(passkey-|typed-)/.test(p)) { hits.push(p); return new Response("ok"); }
+    if (p.startsWith("/clicked-")) { clicked.push(p.slice(9)); return new Response("ok"); }
+    if (p === "/c/typed") { codes.push(Object.fromEntries([...(await req.formData())].map(([k, v]) => [k, String(v)]))); return new Response("<title>done</title>signed in", { headers: { "content-type": "text/html" } }); }
+    if (p.startsWith("/c/")) return new Response(codeHtml, { headers: { "content-type": "text/html" } });
     if (p === "/signed-in") sent.push(String((await req.formData()).get("passwd")));
     return new Response(p === "/signed-in" ? "<title>done</title>signed in" : html, { headers: { "content-type": "text/html" } });
   },
@@ -91,7 +97,47 @@ async function signIn(mode: string, open = false) {
   return { r, s: Math.round((Date.now() - t0) / 1000), sent: sent.length, exact: sent.every((x) => x === SENTINEL), hits: [...hits], loads: [...loads], armed };
 }
 
+/** The driver on the made-up code pages, wired as in accounts/login.ts, with a dummy seed. */
+async function codeRun(path: string, timeoutMs = 120_000) {
+  codes = []; clicked = [];
+  const tab = await (await fetch(`${BASE}/json/new?${encodeURIComponent(ID + path)}`, { method: "PUT" })).json() as { id: string };
+  await Bun.sleep(800);
+  const onTab = <T>(fn: (s: any) => Promise<T>) => resolveTarget(tab.id).then((t) => withConn(t.wsUrl, fn));
+  const deps = { ...REAL_DEPS, resolveCredential: async () => ({ cred: { origin: ID, username: USER, getSecret: () => SENTINEL }, backend: "keychain" }), confirmInjection: async () => true, siblingHosts: undefined,
+    keychainTotpSeed: async () => "JBSWY3DPEHPK3PXP", keychainHasTotp: async () => true, log: () => {} } as any;
+  const f = L.makeFillers(tab.id, "example.test", "fixture", deps, ID), logs: string[] = [], pushes: unknown[] = [];
+  const t0 = Date.now();
+  const r = await D.drive({ ...L.pageDeps(onTab, { signinOrigin: ID, signinAltOrigins: [IDP] }), fill: f.fill, totp: f.totp, totpInto: f.totpInto, finished: () => codes.length > 0, onPush: (n: unknown) => pushes.push(n), log: (x: string) => logs.push(x) } as DriverDeps,
+    { signinOrigin: ID, signinAltOrigins: [IDP], approveOrigins: ["https://portal.example.org"], timeoutMs, hasTotp: true });
+  await fetch(`${BASE}/json/close/${tab.id}`);
+  return { r, s: Math.round((Date.now() - t0) / 1000), boxes: codes.map((c) => Object.entries(c).filter(([, v]) => v).map(([k, v]) => `${k}:${/^\d{6}$/.test(v) ? "six digits" : "other"}`).join()), clicked: [...clicked], pushes, logs };
+}
+const kindAt = async (path: string) => {
+  const tab = await (await fetch(`${BASE}/json/new?${encodeURIComponent(ID + path)}`, { method: "PUT" })).json() as { id: string };
+  await Bun.sleep(400);
+  const s = await resolveTarget(tab.id).then((t) => withConn(t.wsUrl, (c: any) => D.readState(c, [...D.SIGNIN_BUTTONS])));
+  await fetch(`${BASE}/json/close/${tab.id}`);
+  return s?.kind;
+};
+
 try {
+  for (const [name, path, box] of [["usual", "/c/list?mode=usual", "otc"], ["renamed box, first click dead", "/c/list?mode=renamed&dead=1", "zz9"], ["late box", "/c/code?mode=late", "zz9"]] as const) {
+    const x = await codeRun(path);
+    check(`code page, ${name}: one code, into the one box, no push`, x.r.ok && x.boxes.join() === `${box}:six digits` && !x.clicked.length && !x.pushes.length && !/push sent/.test(x.logs.join()), x);
+  }
+  for (const [mode, reason] of [["two", "code_box_ambiguous"], ["hidden", "code_box_missing"], ["empty", "code_box_missing"]] as const) {
+    const x = await codeRun(`/c/code?mode=${mode}`);
+    check(`code page, ${mode}: nothing typed, ends as ${reason}`, !x.r.ok && x.r.reason === reason && !x.boxes.length && !x.clicked.length && !x.pushes.length && x.s < 45, x);
+  }
+  const dead = await codeRun("/c/list?mode=usual&dead=99");
+  check("method list that never moves: ends as code_choice_no_effect", !dead.r.ok && dead.r.reason === "code_choice_no_effect" && !dead.clicked.length && dead.s < 40, dead);
+  const push = await codeRun("/c/code?mode=push", 15_000);
+  check("a real push page is waited on and reported once", !push.r.ok && push.r.reason === "timeout" && push.pushes.join() === "42" && !push.boxes.length && !push.clicked.length, push);
+  const kinds: Record<string, unknown> = {};
+  for (const h of ["reader", "none", "path", "letters", "clear", "away", "closed", "unseen"]) {
+    kinds[h] = [await kindAt(`/c/code?mode=push&hide=${h}`), await kindAt(`/c/code?mode=renamed&hide=${h}`)].join();
+  }
+  check("hidden words never decide, however they are hidden", Object.values(kinds).every((k) => k === "push,code"), kinds);
   for (const mode of ["links", "late", "bridge", "create"]) {
     const x = await signIn(mode);
     check(`${mode}: signed in, the password sent once`, x.r.ok && x.sent === 1 && x.exact, x);

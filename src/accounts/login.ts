@@ -3,9 +3,10 @@ import { resolve } from "node:path";
 import { withConn, resolveTarget, type Send } from "../cdp.ts";
 import { fillCredential, fillTotp, REAL_DEPS, type Deps } from "../tools.ts";
 import { keychainHasTotp, keychainLookup } from "../vault/keychain.ts";
-import type { FillResult } from "../gated.ts";
+import { GateAbort, type FillResult } from "../gated.ts";
+import { codeBoxSelector, isAt, isKnownCodeBox, isOnlyCodeBox, markOnlyCodeBox, readChoice, shownOnly } from "./codepage.ts";
 import { homeOf, linkKeychains, type Account, type Registry } from "./config.ts";
-import { APPROVE_BUTTONS, PUSH_WAIT_MS, SIGNIN_BUTTONS, clickBack, clickButton, describePage, findButton, pickAccount, drive, readState, type DriveResult, type PageState } from "./drive.ts";
+import { APPROVE_BUTTONS, PUSH_WAIT_MS, SIGNIN_BUTTONS, clickBack, clickButton, describePage, findButton, pickAccount, drive, readState, redact, type DriveResult, type PageState } from "./drive.ts";
 import { declinePasskey, passkeyRefusal, realClock, type DeclineClock, type OnTab } from "./passkey.ts";
 import { launchAccountBrowser, openTab, waitForFirstLoad } from "./browser.ts";
 import { startDeviceLogin, whoami, type Runner, realRunner } from "./kiro.ts";
@@ -19,11 +20,45 @@ export const ENDPOINT_NAME = "apinj_account";
  * gated tools: origin bound by the Keychain entry, loaderId guard before every
  * keystroke, secret zeroed in a finally. Only {filled, reason?} comes back.
  */
-export function makeFillers(tabRef: string, domain: string, credential: string, deps: Deps = REAL_DEPS) {
+export function makeFillers(tabRef: string, domain: string, credential: string, deps: Deps = REAL_DEPS, signinOrigin?: string) {
+  /** The gated fill's typing with one more look at the page right before each keystroke; the fill's own guard still comes last. */
+  const typeAfter = (look: (send: Send) => Promise<void>): Deps["typeIntoField"] => (send, sel, value, guard, opts) =>
+    deps.typeIntoField(send, sel, value, async () => { await look(send); await guard?.(); }, opts);
   return {
     fill: (field: "username" | "password"): Promise<FillResult> =>
       fillCredential({ tabId: tabRef, domain, name: credential, field }, deps),
-    totp: (): Promise<FillResult> => fillTotp({ tabId: tabRef, domain, name: credential }, deps),
+    /** `signinOrigin`: codes go there only, also when the entry is stored for more places. */
+    totp: (): Promise<FillResult> => fillTotp({ tabId: tabRef, domain, name: credential }, {
+      ...deps,
+      // With a known code box in sight, one that only the page's code can see is no candidate.
+      probeFields: async (send, ...rest) => {
+        const all = await deps.probeFields(send, ...rest);
+        if (!all.some(isKnownCodeBox)) return all;
+        const shown = await shownOnly(send, all.map((f) => f.sel)).then((s) => all.filter((f) => s.includes(f.sel)), () => all);
+        return shown.some(isKnownCodeBox) ? shown : all;
+      },
+      typeIntoField: typeAfter(async (send) => {
+        if (signinOrigin && !(await isAt(send, signinOrigin).catch(() => false))) throw new GateAbort("origin_mismatch");
+      }),
+    }),
+    /** The same gated fill, held to the one box of a code page: looked at once more right before the keystroke. */
+    totpInto: async (): Promise<FillResult> => {
+      const changed: FillResult = { filled: false, reason: "code_box_changed" };
+      const token = crypto.randomUUID();
+      const marked = await deps.resolveTarget(tabRef).then((t) => deps.withConn(t.wsUrl, (s) => markOnlyCodeBox(s, token, signinOrigin))).catch(() => false);
+      if (!marked) return changed;
+      let tried = false; // from the first keystroke on, the code may have reached the page
+      const typeIntoField = typeAfter(async (send) => {
+        if (tried) throw new GateAbort("input_dropped"); // no second go on this page, also when the box looks empty
+        if (!(await isOnlyCodeBox(send, token, signinOrigin).catch(() => false))) throw new GateAbort("code_box_changed");
+        tried = true;
+      });
+      const r = await fillTotp({ tabId: tabRef, domain, name: credential, selector: codeBoxSelector(token) }, { ...deps, typeIntoField });
+      if (r.filled) return r;
+      // "Look again" only while nothing can have been typed.
+      if (tried) return r.reason === "code_box_changed" ? { filled: false, reason: "input_dropped" } : r;
+      return r.reason === "tab_unavailable" ? changed : r; // the marked box was drawn anew
+    },
   };
 }
 
@@ -36,6 +71,8 @@ export function pageDeps(onTab: OnTab, at: { signinOrigin: string; signinAltOrig
     click: (t: string) => onTab((s) => clickButton(s, t)).catch(() => false),
     back: () => onTab((s) => clickBack(s)).catch(() => false),
     pick: (u: string) => onTab((s) => pickAccount(s, u)).catch(() => false as const),
+    describe: () => onTab(describePage),
+    choice: (t: string) => onTab((s) => readChoice(s, t)),
     find: (texts: string[]) => onTab((s) => findButton(s, texts)),
     decline: (ms: number, ways: string[]) => declinePasskey(onTab, origins, ms, ways, clock,
       { held: refusal.used(), onReload: () => log?.("its passkey request was waiting before it could be refused: loading the page again") }),
@@ -57,7 +94,7 @@ export async function tabIsGone(base: string, tabId: string): Promise<boolean> {
 export async function afterDrive<T>(res: DriveResult, describe: () => Promise<string>, exit: () => Promise<T>, log: (s: string) => void): Promise<T | undefined> {
   // The page may still refuse passkeys: close the browser now, look at nothing more.
   if (!res.ok && res.reason === "passkey_decline_not_undone") return undefined;
-  if (!res.ok && /^(stuck_on_|passkey_)/.test(res.reason)) {
+  if (!res.ok && /^(stuck_on_|passkey_|code_|push_|mfa_code_refused$|timeout$)/.test(res.reason)) {
     const seen = await describe().catch(() => "");
     if (seen) log(`page it stopped on: ${seen}`);
   }
@@ -118,7 +155,7 @@ export async function loginAccount(r: Registry, name: string, o: LoginOptions): 
     await waitForFirstLoad(browser.base, tabId);
     const tabRef = `endpoint:${ENDPOINT_NAME}/${tabId}`;
     const domain = new URL(l.signinOrigin).hostname;
-    const fillers = makeFillers(tabRef, domain, l.credential);
+    const fillers = makeFillers(tabRef, domain, l.credential, REAL_DEPS, new URL(l.signinOrigin).origin);
     let exited: number | null | undefined;
     proc.done.then((c) => { exited = c; });
 
@@ -128,13 +165,14 @@ export async function loginAccount(r: Registry, name: string, o: LoginOptions): 
       ...pageDeps(onTab, at, realClock, o.log, () => tabIsGone(base, tabId)),
       fill: fillers.fill,
       totp: fillers.totp,
+      totpInto: fillers.totpInto,
       reopenDevice: () => onTab((s) => s("Page.navigate", { url: flow.url })).then(() => undefined, () => undefined),
       finished: () => exited !== undefined,
       log: o.log,
       onPush: (n) => { if (n) reportNumber(n, o.log); },
     }, { ...at, approveOrigins, timeoutMs: timeoutS * 1000, pushWaitMs: pushWaitMs(), hasTotp: await keychainHasTotp(l.credential), expectUser: expect });
 
-    const code = await afterDrive(res, () => onTab(describePage), () => Promise.race([proc.done, Bun.sleep(15_000).then(() => "pending" as const)]), o.log);
+    const code = await afterDrive(res, () => onTab(describePage).then((x) => redact(x, expect)), () => Promise.race([proc.done, Bun.sleep(15_000).then(() => "pending" as const)]), o.log);
     // The CLI may have finished all the same: then who it signed in is still checked below.
     if (!res.ok && !cliFinished(res, exited)) return res;
     if (!res.ok) {

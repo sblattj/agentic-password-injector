@@ -460,6 +460,14 @@ How it stays safe:
   Extra IdP origins (`login.signinAltOrigins`, for
   example the IdP's passkey host) only get allowlisted link clicks and that
   refusal, never typing.
+- **The code goes only where the page asks for it.** Once the code was chosen, a
+  method list that does not move gets the same choice again, 4 clicks in all
+  (`code_choice_no_effect`), never a push or a passkey instead; a push page that
+  comes after it ends the run (`push_after_code_choice`). A code page can share
+  the push page's heading, so the words it shows decide. A code box without a
+  known name is used only when it is the only visible, usable text, phone or
+  number box there; otherwise nothing is typed (`code_box_missing`,
+  `code_box_ambiguous`). One code per page.
 - **Every keystroke goes through the gate.** `login` calls the same
   `fillCredential` / `fillTotp` the MCP tools use (`makeFillers`,
   `src/accounts/login.ts`): origin bound by the Keychain entry, `loaderId`

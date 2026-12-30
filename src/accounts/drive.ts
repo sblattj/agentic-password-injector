@@ -1,12 +1,7 @@
 import type { FillResult } from "../gated.ts";
 import type { Send } from "../cdp.ts";
 import { VISIBLE_FN } from "../inject.ts";
-
-/** Page-world: every element matching `sel`, light DOM plus OPEN shadow roots. Inline, never a page global. */
-const ALL_FN =
-  `((sel)=>{const out=[];const q=[document];for(let i=0;i<q.length;i++){const r=q[i];` +
-  `try{out.push(...r.querySelectorAll(sel))}catch(_){}` +
-  `try{for(const e of r.querySelectorAll('*'))if(e.shadowRoot)q.push(e.shadowRoot)}catch(_){}}return out})`;
+import { ALL_FN, CODE_BOXES_FN, CODE_PAGE_FN, SHOWN_FN, type ChoiceState } from "./codepage.ts";
 
 // Drives an IdP sign-in page and the device-code approval page to the end,
 // using the injector's own gated fills for every keystroke that carries an
@@ -32,15 +27,30 @@ const ALL_FN =
  * or another method ("Let's keep your account secure" on /SAS/ProcessAuth, whose Next opens mysignins /register).
  * Skipped by its "Not now"/skip link, never registered, never "Next".
  */
-export type PageKind = "username" | "password" | "otp" | "push" | "passkey" | "bridge" | "credpicker" | "picker" | "nudge" | "approved" | "button" | "unknown";
+/** `code`: the page that asks for an authenticator app's code, without a box of a name known here. `boxes`: how many it could be. */
+export type PageKind = "username" | "password" | "otp" | "code" | "push" | "passkey" | "bridge" | "credpicker" | "picker" | "nudge" | "approved" | "button" | "unknown";
 
 /** `identity`: the account the IdP page says it is signing in (its header), lower-cased; never an input value. */
-export interface PageState { origin: string; kind: PageKind; button?: string; number?: string; identity?: string }
+export interface PageState { origin: string; kind: PageKind; button?: string; number?: string; identity?: string; boxes?: number;
+  /** On `button`: the heading of a list of ways to prove who you are, whose choices may still come. */
+  methods?: boolean;
+  /** On `push`: only the heading so far, which the code page can share. Its other words may still come. */
+  bare?: boolean;
+  /** On `otp` and `code`: which document this is, so a code is typed once per page. */
+  doc?: number;
+}
 
 export interface DriverDeps {
   state: () => Promise<PageState | null>;
   fill: (field: "username" | "password") => Promise<FillResult>;
   totp: () => Promise<FillResult>;
+  /**
+   * The code into the one box of a `code` page, whatever its name. `code_box_changed` means nothing was typed, as the
+   * page no longer had exactly that box. Without it such a page ends the run as `code_box_unnamed`.
+   */
+  totpInto?: () => Promise<FillResult>;
+  /** Read-only, for the log and to see whether a method list is still there: the choice with this caption, null when it is not on the page. */
+  choice?: (text: string) => Promise<ChoiceState | null>;
   click: (text: string) => Promise<boolean>;
   /** On the passkey bridge page only: click its icon-only Back. Falls back to click("back") when absent. */
   back?: () => Promise<boolean>;
@@ -121,6 +131,20 @@ export const MAX_STATE_ERRORS = 40;
  */
 export const OTHER_WAY_LINKS = ["use a verification code", "i can't use my microsoft authenticator app right now", "sign in another way", "other ways to sign in"];
 const MAX_WALK = 6;
+const CODE_CHOICE = OTHER_WAY_LINKS[0]!;
+/** Clicks on the code choice per run, and how long each gets to lead somewhere. */
+export const MAX_CODE_CLICKS = 4;
+export const CODE_CLICK_MS = 4_000;
+/** How long the choices of a method list are waited for before its button is pressed. */
+export const METHODS_WAIT_MS = 5_000;
+/** A push heading with nothing else is given this long to turn out to be the code page, before a push is reported. */
+export const PUSH_SURE_MS = 5_000;
+/** A push page met after the code was chosen gets this long to go away. */
+export const PUSH_AFTER_CODE_MS = 5_000;
+/** How long a code page is waited on for exactly one box to type into. */
+export const CODE_BOX_WAIT_MS = 30_000;
+/** How long a page may stay after its code was typed. */
+export const CODE_TYPED_MS = 8_000;
 /** Back clicks per bridge visit (the first one can land before the page listens), then the run stops. */
 export const MAX_BRIDGE_BACKS = 4;
 /** Bridge pages per run: Back, the picker and the same account again lead past it; a second one is retried once. */
@@ -168,14 +192,17 @@ export function stateExpr(buttons: string[]): string {
   return `(()=>{const vis=${VISIBLE_FN};const pierce=${ALL_FN};` +
     `const ins=pierce('input').filter(vis);` +
     `const has=(f)=>ins.some(f);` +
+    // On a code page, a box that only the page's code can see does not say what the page is.
+    `const seen=(f)=>{const k=ins.filter(f);return k.length>0&&(k.some(${SHOWN_FN})||!(${CODE_PAGE_FN})())};` +
     `const body=(document.body&&document.body.innerText||'').slice(0,4000).toLowerCase();` +
     `let kind='unknown';` +
     `const nudge=${JSON.stringify(NUDGE_ORIGINS)}.includes(location.origin)&&/^\\/register/i.test(location.pathname)||/sign in faster with your face, fingerprint,? or pin/.test(body)||${SETUP_NUDGE_TEXT}.test(body);` +
     `if(nudge)kind='nudge';else{` +
     `if(has(i=>i.type==='password'))kind='password';` +
-    `else if(has(i=>i.autocomplete==='one-time-code'||/^(otc|otp|totp|code)$/i.test(i.name||'')))kind='otp';` +
-    `else if(has(i=>i.type==='email'||/^(loginfmt|username|email|login)$/i.test(i.name||'')))kind='username';}` +
+    `else if(seen(i=>i.autocomplete==='one-time-code'||/^(otc|otp|totp|code)$/i.test(i.name||'')))kind='otp';` +
+    `else if(seen(i=>i.type==='email'||/^(loginfmt|username|email|login)$/i.test(i.name||'')))kind='username';}` +
     `if(kind==='unknown'&&/\\/bridge\\/fido(?:\\/|$)/i.test(location.pathname))kind='bridge';` +
+    `let boxes;if((kind==='unknown')&&(${CODE_PAGE_FN})()){kind='code';boxes=(${CODE_BOXES_FN})().length}` +
     `if(kind==='unknown'&&/choose a way to sign in/.test(body))kind='credpicker';` +
     `if(kind==='unknown'&&/\\/fido\\/get(?:\\/|$)/i.test(location.pathname))kind='passkey';` +
     `if(kind==='unknown'&&/pick an account/.test(body)&&pierce('[data-test-id]').some(e=>vis(e)&&/@/.test(e.getAttribute('data-test-id'))))kind='picker';` +
@@ -183,12 +210,14 @@ export function stateExpr(buttons: string[]): string {
     `if(kind==='unknown'&&/face, fingerprint, pin or security key|use your passkey|security key|signing in with your passkey|opening a security window/.test(body))kind='passkey';` +
     `let number;if(kind==='unknown'&&/approve (?:the |your )?sign.in request|open your authenticator app/.test(body)){kind='push';` +
     `const n=pierce('#idRichContext_DisplaySign,.displaySign,[data-testid=displaySign]').map(e=>(e.innerText||'').trim()).find(t=>/^\\d{2,3}$/.test(t));if(n)number=n}` +
+    `const bare=kind==='push'&&!number&&!/open your (?:microsoft )?authenticator app|approve the request/.test(body)||undefined;` +
     `const allow=${JSON.stringify(buttons)};let button;` +
     `if(kind==='unknown'){for(const b of pierce('button,input[type=submit],[role=button]')){if(!vis(b))continue;` +
     `const t=(b.innerText||b.value||'').trim().toLowerCase();if(allow.includes(t)){button=t;break}}if(button)kind='button'}` +
+    `const methods=kind==='button'&&/verify your identity/.test(body)||undefined;` +
     `const idEl=pierce('#displayName,.identity,[data-testid=identity]').find(vis);` +
     `const identity=idEl?((idEl.innerText||'').trim().toLowerCase().match(/^[^\\s@]+@[^\\s@]+$/)||[])[0]:undefined;` +
-    `return {origin:location.origin,kind,button,number,identity}})()`;
+    `return {origin:location.origin,kind,button,number,identity,boxes,bare,methods,doc:kind==='otp'||kind==='code'?performance.timeOrigin:undefined}})()`;
 }
 
 /** Clicks the first visible button whose text is exactly `text` (already allowlisted by the caller). */
@@ -286,6 +315,10 @@ async function drivePages(d: DriverDeps, o: DriveOptions, refusal: RefusalState)
   let lastOrigin = "";
   let stateErrors = 0;
   let walking = false, codeChosen = false, walkClicks = 0, reopened = 0;
+  // `codeStuck`: the page the code was chosen on is still there, as far as is known.
+  let codeClicks = 0, codeAt = 0, codeStuck = false, typedAtChoice = 0, pushAfterCode: number | undefined, bareSince: number | undefined, buttonSeen = "", buttonAt = 0;
+  let codePage: { doc?: number; since: number } | undefined, oneBox = false;
+  let typedOn: { doc?: number; at: number; left: boolean } | undefined;
   let pushSince: number | undefined, pushFellBack = false;
   let bridgeVisits = 0, bridgeBacks = 0, picks = 0, credPicks = 0, prevKind = "";
   let nudgeSeen = false, nudgeMore = false, nudgeReopened = false, nudgeTries = 0, prePasswordAsked = false;
@@ -302,16 +335,28 @@ async function drivePages(d: DriverDeps, o: DriveOptions, refusal: RefusalState)
     const own = o.hasTotp ? OTHER_WAY_LINKS : [];
     return mayDecline() && leavingPasskey && prevKind !== "push" ? [...own, ...PASSWORD_WAY_LINKS, ...NO_PASSKEY_LINKS] : own;
   };
+  const choseCode = () => { codeChosen = codeStuck = true; walking = false; codeClicks++; codeAt = d.now(); typedAtChoice = codeTyped; };
+  /** For the log, before a repeated click and before a stop: could a person have clicked the code choice? */
+  const sayChoice = async () => {
+    if (!d.choice) return;
+    const c = await d.choice(CODE_CHOICE).catch(() => undefined);
+    const is = (x: boolean) => (x ? "yes" : "no");
+    d.log?.(`code choice: ${c ? `visible ${is(c.visible)}, enabled ${is(c.enabled)}, on top ${is(c.onTop)}` : c === null ? "not on the page" : "unreadable"}`);
+  };
+  /** A stop that is about the code: what the page looked like goes to the log first. */
+  const codeStop = async (reason: string, origin: string): Promise<DriveResult> => { await sayChoice(); return { ok: false, reason, origin }; };
   const clickOtherWay = async (): Promise<boolean> => {
-    if (walkClicks >= MAX_WALK || codeChosen) return false;
+    // Once the code was chosen, never away from the page that choice is on, or from a push page.
+    if (walkClicks >= MAX_WALK || (codeChosen && (codeStuck || prevKind === "push"))) return false;
     if (prevKind === "passkey" || prevKind === "bridge") leavingPasskey = true;
-    const ways = otherWays();
+    const ways = otherWays().filter((w) => w !== CODE_CHOICE || codeClicks < MAX_CODE_CLICKS);
     const found = d.find ? await d.find(ways).catch(() => "") : undefined;
     for (const t of found === undefined ? ways : ways.filter((w) => w === found)) {
       if (!(await d.click(t))) continue;
       walking = true;
       walkClicks++;
-      if (t === "use a verification code") { codeChosen = true; walking = false; }
+      bareSince = undefined; // what comes next is another page, also when it looks the same
+      if (t === CODE_CHOICE) choseCode();
       if (PASSWORD_WAY_LINKS.includes(t)) prePasswordAsked = true; // the method list was just seen: do not go back to it
       d.log?.(`chose: ${t}`);
       await d.sleep(1500);
@@ -393,12 +438,40 @@ async function drivePages(d: DriverDeps, o: DriveOptions, refusal: RefusalState)
       }
       return { ok: false, reason: "passkey_nudge_no_skip", origin: s.origin };
     }
-    // A push approval is waited out to the overall timeout: a person approves it on their phone.
-    if (n > 12 && s.kind !== "push") return { ok: false, reason: `stuck_on_${s.kind}`, origin: s.origin };
     const onFamily = onSignin || (o.signinAltOrigins ?? []).includes(s.origin);
+    if (s.kind !== "button") buttonSeen = "";
+    if (s.kind !== "push") bareSince = pushAfterCode = undefined; // a push page that reloads itself keeps its time
+    if (typedOn && s.kind !== "otp" && s.kind !== "code") typedOn.left = true;
+    if (codeStuck) {
+      // The code was chosen. Is the page with that choice still there? Only then is it chosen again, never another way.
+      const maybe = onFamily && codeTyped === typedAtChoice && ["passkey", "push", "unknown", "button"].includes(s.kind);
+      const here = maybe && (d.choice ? await d.choice(CODE_CHOICE).then((c) => !!c && (c.visible || (s!.kind !== "push" && d.now() - codeAt < CODE_CLICK_MS)), () => true) : d.find ? await d.find([CODE_CHOICE]).then((f) => f !== "", () => true) : true);
+      if (here) {
+        if (d.now() - codeAt < CODE_CLICK_MS) { seen.set(key, n - 1); await d.sleep(750); continue; }
+        if (codeClicks >= MAX_CODE_CLICKS) return codeStop("code_choice_no_effect", s.origin);
+        await sayChoice();
+        if (await d.click(CODE_CHOICE)) {
+          choseCode();
+          d.log?.(`chose again: ${CODE_CHOICE} (${codeClicks}/${MAX_CODE_CLICKS})`);
+          await d.sleep(1500);
+          continue;
+        }
+        if (d.choice) { codeClicks++; codeAt = d.now(); continue; } // there, but not to be clicked: counts as a try
+      }
+      codeStuck = false;
+    }
+    if (s.kind === "push" && onFamily && codeChosen) {
+      // Not what was chosen, so nobody is asked to approve it.
+      if (pushAfterCode === undefined) { pushAfterCode = d.now(); d.log?.("a push page came after the code was chosen"); }
+      if (d.now() - pushAfterCode >= PUSH_AFTER_CODE_MS) return codeStop("push_after_code_choice", s.origin);
+      await d.sleep(750);
+      continue;
+    }
+    // A push approval is waited out to the overall timeout: a person approves it on their phone.
+    if (n > 12 && s.kind !== "push" && !(onSignin && (s.kind === "code" || (s.kind === "otp" && typedOn)))) return { ok: false, reason: `stuck_on_${s.kind}`, origin: s.origin };
     if (d.describe && (onFamily || nudgeOrigins.includes(s.origin)) && !errSeen.has(`page:${s.origin}|${s.kind}`)) {
       errSeen.add(`page:${s.origin}|${s.kind}`);
-      d.log?.(`page ${s.kind} on ${s.origin}: ${await d.describe().catch(() => "(unreadable)")}`);
+      d.log?.(`page ${s.kind} on ${s.origin}: ${redact(await d.describe().catch(() => "(unreadable)"), o.expectUser)}`);
     }
     const want = o.expectUser?.toLowerCase();
     if (onFamily && want && s.identity && s.identity !== want) {
@@ -454,6 +527,10 @@ async function drivePages(d: DriverDeps, o: DriveOptions, refusal: RefusalState)
       continue;
     }
     if (s.kind === "push" && onFamily && pushSince === undefined) pushSince = d.now();
+    if (s.kind === "push" && onFamily && s.bare) {
+      bareSince ??= d.now();
+      if (d.now() - bareSince < PUSH_SURE_MS) { await d.sleep(500); continue; }
+    }
     if (s.kind === "push" && onFamily) {
       // The IdP sent the push when this page loaded: report it whether it is waited on or walked away from.
       const said = `push:${s.number ?? ""}`;
@@ -467,7 +544,7 @@ async function drivePages(d: DriverDeps, o: DriveOptions, refusal: RefusalState)
     const pushTimedOut = s.kind === "push" && pushSince !== undefined && d.now() - pushSince >= pushWait;
     if (pushTimedOut && o.hasTotp && !pushFellBack) { pushFellBack = true; d.log?.(`no approval after ${Math.round(pushWait / 1000)}s: using the verification code instead`); }
     const wantsOtherWay = pushTimedOut || s.kind === "passkey" || (walking && (s.kind === "unknown" || s.kind === "button"));
-    if (onFamily && wantsOtherWay && walkClicks < MAX_WALK && !codeChosen) {
+    if (onFamily && wantsOtherWay && walkClicks < MAX_WALK) {
       // Prefer a code we can type over a phone tap or a passkey: walk the "another way" links.
       if (o.hasTotp) walking = true;
       if (await clickOtherWay()) continue;
@@ -525,7 +602,7 @@ async function drivePages(d: DriverDeps, o: DriveOptions, refusal: RefusalState)
         d.log?.(`chose before the password: ${asked}`);
         await d.sleep(1500);
         const next = await d.state().catch(() => null);
-        if (next && next.kind !== "password" && await d.click("use a verification code")) { codeChosen = true; d.log?.("chose: use a verification code"); }
+        if (next && next.kind !== "password" && await d.click(CODE_CHOICE)) { choseCode(); d.log?.(`chose: ${CODE_CHOICE}`); }
         else if (next && next.kind !== "password" && await d.click("use your password")) d.log?.("no code offered before the password: chose: use your password");
         await d.sleep(1500);
         continue;
@@ -547,13 +624,38 @@ async function drivePages(d: DriverDeps, o: DriveOptions, refusal: RefusalState)
       await d.sleep(2000);
       continue;
     }
-    if (onSignin && s.kind === "otp") {
+    if (onSignin && (s.kind === "otp" || s.kind === "code")) {
       if (!o.hasTotp) return { ok: false, reason: "mfa_code_required", origin: s.origin };
       if (codeTyped >= 2) return { ok: false, reason: "mfa_code_refused", origin: s.origin };
+      // One code per page: the same document, or, for a caller that cannot tell, no other page in between.
+      if (typedOn && (s.doc !== undefined ? s.doc === typedOn.doc : !typedOn.left)) {
+        if (d.now() - typedOn.at >= CODE_TYPED_MS) return { ok: false, reason: "mfa_code_refused", origin: s.origin };
+        await d.sleep(750);
+        continue;
+      }
+      if (s.kind === "code") {
+        pushSince = undefined; // what looked like a push page was this one
+        if (!codePage || codePage.doc !== s.doc) { codePage = { doc: s.doc, since: d.now() }; oneBox = false; }
+        const settled = oneBox && s.boxes === 1; // the same answer twice: a page still being drawn can show one box of several
+        oneBox = s.boxes === 1;
+        if (!settled || !d.totpInto) {
+          // One box seen for the first time gets its second look, also at the end of the wait.
+          if (d.now() - codePage.since >= CODE_BOX_WAIT_MS && !(s.boxes === 1 && !settled && d.totpInto)) return codeStop(!s.boxes ? "code_box_missing" : s.boxes > 1 ? "code_box_ambiguous" : "code_box_unnamed", s.origin);
+          await d.sleep(750);
+          continue;
+        }
+      }
       if (!(await declineGone())) return { ok: false, reason: "passkey_decline_not_undone", origin: s.origin };
-      const r = await d.totp();
+      const r = s.kind === "code" ? await d.totpInto!() : await d.totp();
+      if (s.kind === "code" && !r.filled && r.reason === "code_box_changed") {
+        oneBox = false; // nothing was typed: look at the page again
+        if (d.now() - codePage!.since >= CODE_BOX_WAIT_MS) return codeStop("code_box_changed", s.origin);
+        await d.sleep(750);
+        continue;
+      }
       if (!r.filled) return { ok: false, reason: `totp_${r.reason ?? "not_filled"}`, origin: s.origin };
       codeTyped++;
+      typedOn = { doc: s.doc, at: d.now(), left: false };
       d.log?.("typed the one-time code");
       await d.sleep(300);
       await pressFirst(d, ["verify", "sign in", "next"]);
@@ -564,8 +666,18 @@ async function drivePages(d: DriverDeps, o: DriveOptions, refusal: RefusalState)
     const pastPasskey = leavingPasskey && (passwordTyped > 0 || codeTyped > 0 || onApprove);
     if (s.kind === "button" && s.button && (!walking || pastPasskey)) {
       const allowed = onSignin ? SIGNIN_BUTTONS : APPROVE_BUTTONS;
+      if (o.hasTotp && onSignin && d.choice) {
+        // A method list: its button takes whatever is selected, which can be a push. The list can come after the button.
+        if ((await d.choice(CODE_CHOICE).catch(() => null))?.visible) {
+          if (!(await clickOtherWay())) await d.sleep(750);
+          continue;
+        }
+        if (buttonSeen !== s.button) { buttonSeen = s.button; buttonAt = d.now(); await d.sleep(750); continue; }
+        if (s.methods && d.now() - buttonAt < METHODS_WAIT_MS) { await d.sleep(750); continue; }
+      }
       if (allowed.includes(s.button)) {
         await d.click(s.button);
+        buttonSeen = "";
         d.log?.(`pressed "${s.button}" on ${s.origin}`);
         await d.sleep(1500);
         continue;
@@ -580,18 +692,29 @@ async function pressFirst(d: DriverDeps, texts: string[]): Promise<void> {
   for (const t of texts) if (await d.click(t)) return;
 }
 
+/** Takes the account, any other address and any long number out of a line for the log. */
+export function redact(line: string, user?: string): string {
+  let s = line;
+  for (const w of [user, user?.split("@")[0]]) if (w && w.length > 2) s = s.replace(new RegExp(w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"), "(account)");
+  return s.replace(/[^\s"'<>()]+@[^\s"'<>()]+/g, "(account)").replace(/\d{4,}/g, "(number)");
+}
+
 /**
  * What an unrecognized page shows, for the log: title, headings, button and
- * visible link captions only. Never an input's value.
+ * visible link captions, and which inputs it has. Never an input's value; a name
+ * or id that holds one is left out.
  */
 export const DESCRIBE_EXPR = `(()=>{const all=${ALL_FN};const t=(e)=>(e.innerText||'').trim().replace(/\\s+/g,' ').slice(0,80);` +
   `return JSON.stringify({title:document.title,path:location.pathname.slice(0,40),` +
   `heads:all('h1,h2,[role=heading],#loginHeader,.text-title,[data-testid=title]').map(t).filter(Boolean).slice(0,4),` +
   `text:all('#idDiv_SAOTCAS_Description,#idRichContext_DisplaySign,.text-body,[role=alert]').map(t).filter(Boolean).slice(0,3),` +
   `buttons:all('button,input[type=submit],input[type=button],[role=button]').map(b=>(b.innerText||(b.type!=='text'&&b.type!=='password'?b.value:'')||'').trim().slice(0,40)).filter(Boolean).slice(0,10),` +
+  `inputs:(()=>{const vis=${SHOWN_FN};const all2=all('input').filter(e=>e.type!=='hidden');const vals=all2.map(e=>String(e.value||'')).filter(v=>v.length>2&&v!=='on');` +
+  `const a=(x)=>{x=String(x||'').slice(0,60);return vals.some(v=>x.includes(v))?'(value)':x};` +
+  `return all2.slice(0,12).map(e=>({type:e.type,name:a(e.name),id:a(e.id),autocomplete:a(e.getAttribute('autocomplete')),visible:vis(e),enabled:!e.disabled&&!e.readOnly}))})(),` +
   `links:all('a,[role=link]').filter(e=>e.offsetWidth||e.offsetHeight).map(t).filter(Boolean).slice(0,12)})})()`;
 
 export async function describePage(send: Send): Promise<string> {
   const r = await send<{ result: { value?: string } }>("Runtime.evaluate", { expression: DESCRIBE_EXPR, returnByValue: true });
-  return r.result.value ?? "";
+  return redact(r.result.value ?? "");
 }
