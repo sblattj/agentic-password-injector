@@ -5,25 +5,31 @@
   ?mode= picks how the passkey page behaves once its request was refused:
     links   another way at once      late   another way after 6 s
     none    nothing at all           again  another way leads to one more passkey page
-    create  as links, but the reloaded page tries to CREATE a passkey instead
+    create  as links, but the page tries to CREATE a passkey instead
+    post    as links, but its address only accepts POST and the page rewrites its history
+            entry, so loading it again is a GET and ends on an error page
+    back    as post, after a bridge page that is left by Back
   Any answer but NotAllowedError counts as still waiting: a headless browser has no
   security window and may answer with another error at once.
 -->
 <html><head><meta charset="utf-8"><title>Sign in</title></head><body><div id="view"></div>
 <script>
+if (["post", "back"].includes(new URLSearchParams(location.search).get("mode"))) history.replaceState(null, "", location.href);
 const q = new URLSearchParams(location.search), mode = q.get("mode") || "links", step = location.pathname;
 const view = document.getElementById("view");
 const at = (host, path, m = mode) => location.origin.replace(/\/\/[^.]+\./, `//${host}.`) + `${path}?mode=${m}`;
 const hit = (p) => fetch(p, { method: "POST" }).catch(() => {});
 const native = (f) => /\[native code\]/.test(Function.prototype.toString.call(f));
 if (step === "/username") {
-  view.innerHTML = `<form method="post" action="${at("idp", mode === "bridge" ? "/x/bridge/fido" : "/x/fido/get")}"><input type="email" name="loginfmt" autocomplete="username"><input type="submit" value="Next"></form>`;
+  view.innerHTML = `<form method="post" action="${at("idp", mode === "bridge" || (mode === "back" && !q.get("bridged")) ? "/x/bridge/fido" : "/x/fido/get")}"><input type="email" name="loginfmt" autocomplete="username"><input type="submit" value="Next"></form>`;
+} else if (mode === "back" && step === "/x/bridge/fido") {
+  view.innerHTML = '<h1>Face, fingerprint, PIN or security key</h1><button id="idBtn_Back" aria-label="Back"></button>';
+  document.getElementById("idBtn_Back").onclick = () => { location.href = at("id", "/username") + "&bridged=1"; };
 } else if (step === "/x/fido/get" || step === "/x/bridge/fido") {
   view.innerHTML = '<h1>Signing in with your passkey</h1><p>Your device is opening a security window.</p><p id="more"></p>';
   hit("/passkey-page");
-  const loads = Number(sessionStorage.getItem("loads") || 0) + 1; sessionStorage.setItem("loads", loads);
   const pk = { challenge: new Uint8Array(32), rpId: location.hostname, userVerification: "preferred", timeout: 300000 };
-  const ask = mode === "create" && loads > 1
+  const ask = mode === "create"
     ? navigator.credentials.create({ publicKey: { challenge: new Uint8Array(32), rp: { id: location.hostname, name: "Fixture" }, user: { id: new Uint8Array(16), name: "a", displayName: "a" }, pubKeyCredParams: [{ type: "public-key", alg: -7 }], timeout: 300000 } })
     : navigator.credentials.get({ publicKey: pk });
   ask.then(() => hit("/passkey-used"), (e) => {

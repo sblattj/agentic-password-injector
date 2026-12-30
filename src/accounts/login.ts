@@ -6,7 +6,7 @@ import { keychainHasTotp, keychainLookup } from "../vault/keychain.ts";
 import type { FillResult } from "../gated.ts";
 import { homeOf, linkKeychains, type Account, type Registry } from "./config.ts";
 import { APPROVE_BUTTONS, PUSH_WAIT_MS, SIGNIN_BUTTONS, clickBack, clickButton, describePage, findButton, pickAccount, drive, readState, type DriveResult, type PageState } from "./drive.ts";
-import { declinePasskey, passkeyOff, realClock, type DeclineClock, type OnTab } from "./passkey.ts";
+import { declinePasskey, passkeyRefusal, realClock, type DeclineClock, type OnTab } from "./passkey.ts";
 import { launchAccountBrowser, openTab, waitForFirstLoad } from "./browser.ts";
 import { startDeviceLogin, whoami, type Runner, realRunner } from "./kiro.ts";
 import { spawnSync } from "node:child_process";
@@ -27,20 +27,30 @@ export function makeFillers(tabRef: string, domain: string, credential: string, 
   };
 }
 
-/** What the driver does in the page. `at`: the IdP's own origins, the only ones where a passkey request is declined. */
-export function pageDeps(onTab: OnTab, at: { signinOrigin: string; signinAltOrigins: string[] }, clock: DeclineClock = realClock) {
+/** What the driver does in the page, for one run. `at`: the IdP's own origins, the only ones where a passkey request is refused. */
+export function pageDeps(onTab: OnTab, at: { signinOrigin: string; signinAltOrigins: string[] }, clock: DeclineClock = realClock, log?: (s: string) => void, tabGone?: () => Promise<boolean>) {
   const origins = [at.signinOrigin, ...at.signinAltOrigins];
+  const refusal = passkeyRefusal(onTab, origins, clock, tabGone);
   return {
     state: () => onTab<PageState | null>((s) => readState(s, [...new Set([...SIGNIN_BUTTONS, ...APPROVE_BUTTONS])])),
     click: (t: string) => onTab((s) => clickButton(s, t)).catch(() => false),
     back: () => onTab((s) => clickBack(s)).catch(() => false),
     pick: (u: string) => onTab((s) => pickAccount(s, u)).catch(() => false as const),
     find: (texts: string[]) => onTab((s) => findButton(s, texts)),
-    decline: (ms: number, ways: string[]) => declinePasskey(onTab, origins, ms, ways, clock),
-    declineOff: () => passkeyOff(onTab, clock),
+    decline: (ms: number, ways: string[]) => declinePasskey(onTab, origins, ms, ways, clock,
+      { held: refusal.used(), onReload: () => log?.("its passkey request was waiting before it could be refused: loading the page again") }),
+    refuse: refusal.on,
+    declineOff: refusal.off,
     sleep: clock.sleep,
     now: clock.now,
   };
+}
+
+/** True only when the browser answers with its list of tabs and this one is not in it. */
+export async function tabIsGone(base: string, tabId: string): Promise<boolean> {
+  const r = await fetch(`${base}/json/list`, { signal: AbortSignal.timeout(2_000) }).catch(() => null);
+  const tabs = r?.ok ? await r.json().catch(() => null) : null;
+  return Array.isArray(tabs) && !tabs.some((t) => t?.id === tabId);
 }
 
 /** Between the driver's end and closing the browser: say what a failed run stopped on, let the CLI finish. */
@@ -93,6 +103,7 @@ export async function loginAccount(r: Registry, name: string, o: LoginOptions): 
 
   const timeoutS = o.timeoutS ?? 300;
   const proc = startDeviceLogin(home, l, timeoutS);
+  let unconfirmed: LoginOutcome | null = null;
   let browser: Awaited<ReturnType<typeof launchAccountBrowser>> | null = null;
   try {
     const flow = await Promise.race([proc.flow, Bun.sleep(30_000).then(() => null)]);
@@ -102,7 +113,8 @@ export async function loginAccount(r: Registry, name: string, o: LoginOptions): 
     const profile = a.browserProfile ? homeOfPath(a.browserProfile) : resolve(home, "..", "browser");
     browser = await launchAccountBrowser(profile, { headed: o.headed });
     process.env.CDP_ENDPOINTS = `${ENDPOINT_NAME}=${browser.base}`;
-    const tabId = await openTab(browser.base, flow.url);
+    const base = browser.base;
+    const tabId = await openTab(base, flow.url);
     await waitForFirstLoad(browser.base, tabId);
     const tabRef = `endpoint:${ENDPOINT_NAME}/${tabId}`;
     const domain = new URL(l.signinOrigin).hostname;
@@ -113,7 +125,7 @@ export async function loginAccount(r: Registry, name: string, o: LoginOptions): 
     const onTab = <T>(fn: (send: Send) => Promise<T>) => resolveTarget(tabRef).then((t) => withConn(t.wsUrl, fn));
     const at = { signinOrigin: new URL(l.signinOrigin).origin, signinAltOrigins: (l.signinAltOrigins ?? []).map((u) => new URL(u).origin) };
     const res: DriveResult = await drive({
-      ...pageDeps(onTab, at),
+      ...pageDeps(onTab, at, realClock, o.log, () => tabIsGone(base, tabId)),
       fill: fillers.fill,
       totp: fillers.totp,
       reopenDevice: () => onTab((s) => s("Page.navigate", { url: flow.url })).then(() => undefined, () => undefined),
@@ -123,21 +135,34 @@ export async function loginAccount(r: Registry, name: string, o: LoginOptions): 
     }, { ...at, approveOrigins, timeoutMs: timeoutS * 1000, pushWaitMs: pushWaitMs(), hasTotp: await keychainHasTotp(l.credential), expectUser: expect });
 
     const code = await afterDrive(res, () => onTab(describePage), () => Promise.race([proc.done, Bun.sleep(15_000).then(() => "pending" as const)]), o.log);
-    if (!res.ok) return res;
-    if (code !== 0) return { ok: false, reason: `kiro-cli login exited ${code ?? `on ${proc.signal() ?? "a signal"}`}` };
+    // The CLI may have finished all the same: then who it signed in is still checked below.
+    if (!res.ok && !cliFinished(res, exited)) return res;
+    if (!res.ok) {
+      unconfirmed = res;
+      o.log("not confirmed that passkey requests are allowed again in the browser: closing it now");
+    }
+    else if (code !== 0) return { ok: false, reason: `kiro-cli login exited ${code ?? `on ${proc.signal() ?? "a signal"}`}` };
   } finally {
     proc.kill();
     browser?.stop();
   }
 
-  const after = whoami(home, run);
-  if (!after.loggedIn) return { ok: false, reason: "login finished but whoami says not logged in" };
+  // Wrong identity in this HOME: undo it here (never a pinned HOME, checked above).
+  return signedInAs(whoami(home, run), expect, unconfirmed,
+    () => { spawnSync(process.env.APINJ_KIRO_CLI || "kiro-cli", ["logout"], { cwd: tmpdir(), env: { ...process.env, HOME: home } }); });
+}
+
+/** Must the identity be checked? Yes unless the run failed, or failed only in confirming its clean-up after the CLI had finished. */
+export const cliFinished = (res: DriveResult, exited: number | null | undefined) => res.ok || (res.reason === "passkey_decline_not_undone" && exited === 0);
+
+/** The last word on a login the CLI finished. `unconfirmed`: a failure to report unless the identity is wrong, which is worse. */
+export function signedInAs(after: { loggedIn: boolean; email?: string }, expect: string, unconfirmed: LoginOutcome | null, logout: () => void): LoginOutcome {
+  if (!after.loggedIn) return unconfirmed ?? { ok: false, reason: "login finished but whoami says not logged in" };
   if (after.email?.toLowerCase() !== expect) {
-    // Wrong identity in this HOME: undo it here (never a pinned HOME, checked above).
-    spawnSync(process.env.APINJ_KIRO_CLI || "kiro-cli", ["logout"], { cwd: tmpdir(), env: { ...process.env, HOME: home } });
+    logout();
     return { ok: false, reason: "wrong_identity (logged this HOME back out)" };
   }
-  return { ok: true, email: after.email };
+  return unconfirmed ?? { ok: true, email: after.email };
 }
 
 /** APINJ_PUSH_WAIT_S: seconds a push page is waited on before a stored TOTP seed is used (default 90, 0 to 3600). */

@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.22.3] - 2026-12-29
+
+### Fixed
+
+- **The passkey page of a Microsoft sign-in is declined without loading it
+  again; a page that only accepts POST failed before.** Its passkey request is
+  now refused on its first load. The refusal is in place on the sign-in's own
+  origins before the user name is sent, and is ended, and confirmed ended,
+  before a password or code is typed and whenever the run ends. When that
+  cannot be confirmed, the run ends as `passkey_decline_not_undone`, as before.
+- Autofill passkey requests (`mediation: "conditional"`) are no longer refused.
+- A passkey page that was already open before the run began, or that could not be
+  covered in time, is still loaded again, at most twice per run. When that ends
+  on an error page, the reason is now `passkey_reload_error_page`.
+
+### Changed
+
+- The passkey bridge page gets 5 seconds to go on by itself before Back is
+  pressed. When Back led to the user name and then to the bridge page again, its
+  other way to sign in is taken instead of a second Back.
+- While passkey requests are refused, the dialogs of a page are answered at
+  once: a notice is accepted, a question is declined.
+- `DriverDeps` has a new optional `refuse`. A caller without it gets the
+  reload, as in 0.22.2.
+
 ## [0.22.2] - 2026-12-29
 
 ### Fixed

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createDispatcher, getLoaderId, getOrigin, parseTargets } from "../src/cdp.ts";
+import { createDispatcher, getLoaderId, getOrigin, parseTargets, withConn } from "../src/cdp.ts";
 import type { Send } from "../src/cdp.ts";
 
 test("parseTargets finds a page by id", () => {
@@ -126,4 +126,17 @@ test("getOrigin: the address counts only when the browser says the document real
   expect(await at("https://example.test", "://")).toBe("null");
   expect(await at("https://example.test", "https://other.test")).toBe("null");
   expect(await at("https://example.test")).toBe("null");
+});
+
+test("withConn says when its socket has ended", async () => {
+  let peer: { close: () => void } | undefined;
+  const s = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (q, v) => (v.upgrade(q) ? undefined : new Response("no")), websocket: { open: (w) => { peer = w; }, message: () => {} } });
+  try {
+    await withConn(`ws://127.0.0.1:${s.port}`, async (send) => {
+      expect(send.closed!()).toBe(false);
+      peer!.close();
+      for (let i = 0; i < 200 && !send.closed!(); i++) await Bun.sleep(5);
+      expect(send.closed!()).toBe(true);
+    });
+  } finally { await s.stop(true); }
 });

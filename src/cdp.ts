@@ -29,6 +29,8 @@ export interface Send {
   <T = any>(method: string, params?: Record<string, unknown>): Promise<T>;
   /** Subscribe to this connection's CDP events; returns the unsubscribe. Absent on a connection with no event stream. */
   on?: (listener: CdpListener) => () => void;
+  /** True once the socket has ended, and with it everything this connection had set up in the browser. */
+  closed?: () => boolean;
   /** Set only on a `Send` whose page-world lookups run in a frame (src/frames.ts): the connection's own `Send`. */
   root?: Send;
   /** Set only on such a `Send`: the origin that frame, and every frame above it, must still have when typing. */
@@ -92,6 +94,7 @@ export async function withConn<T>(wsUrl: string, fn: (send: Send) => Promise<T>)
   await new Promise<void>((ok, err) => { ws.onopen = () => ok(); ws.onerror = () => err(new CdpError("tab_unavailable", "ws open failed")); });
   const { send, handle } = createDispatcher((frame) => ws.send(frame));
   ws.onmessage = (ev) => handle(ev.data as string);
+  send.closed = () => ws.readyState === WebSocket.CLOSED;
   try { return await fn(send); } finally { ws.close(); }
 }
 /**

@@ -447,16 +447,19 @@ How it stays safe:
   the whole timeout. `APINJ_ON_NUMBER` names a command (split on spaces, no
   shell) that runs with the number appended the moment it shows, so a sign-in
   helper can display it big. A passkey page is
-  left by its other ways to sign in, to a code or the password. If it shows
-  none, because it waits for a security window, the page is loaded again with
-  its passkey request refused, as if you pressed Cancel. That happens only on
-  the sign-in's own origins, only before a password or code was typed, at most
-  twice per run; it never uses or creates a passkey. A page with no way out ends
-  the run (`passkey_page_no_way_out`, `passkey_page_loop`). For this, the
+  left by its other ways to sign in, to a code or the password. So that it
+  shows them, its passkey request is refused, as if you pressed Cancel: from
+  before the user name is sent until just before a password or code is typed, or
+  until the run ends, and only on the sign-in's own origins. Autofill requests go
+  through, and the tool never uses or creates a passkey. Only a passkey page that
+  was open before the run began, or could not be covered in time, is loaded again
+  for this, at most twice per run
+  (`passkey_reload_error_page` when that ends on an error page). A page with no
+  way out ends the run (`passkey_page_no_way_out`, `passkey_page_loop`). For this, the
   passkey page's host must be the sign-in origin or listed as an extra one.
   Extra IdP origins (`login.signinAltOrigins`, for
   example the IdP's passkey host) only get allowlisted link clicks and that
-  reload, never typing.
+  refusal, never typing.
 - **Every keystroke goes through the gate.** `login` calls the same
   `fillCredential` / `fillTotp` the MCP tools use (`makeFillers`,
   `src/accounts/login.ts`): origin bound by the Keychain entry, `loaderId`

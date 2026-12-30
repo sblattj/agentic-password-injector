@@ -31,10 +31,16 @@ const SENTINEL = "SENTINEL-passkey-page-0123456789", USER = "agent@example.test"
 const html = readFileSync(join(import.meta.dir, "fixtures/passkey-page.html"), "utf8");
 let hits: string[] = [];
 let sent: string[] = [];
+let loads: string[] = []; // every request for the passkey page, as the server saw it
 const server = Bun.serve({
   port: 0, hostname: "127.0.0.1",
   async fetch(req) {
-    const p = new URL(req.url).pathname;
+    const u = new URL(req.url), p = u.pathname;
+    if (p === "/x/fido/get" || p === "/x/bridge/fido") {
+      if (p === "/x/fido/get") loads.push(req.method);
+      if (/^(post|back)$/.test(u.searchParams.get("mode") ?? "") && req.method !== "POST")
+        return new Response("<title>Error</title>The endpoint only accepts POST requests. Received a GET request.", { status: 405, headers: { "content-type": "text/html" } });
+    }
     if (req.method === "POST" && /^\/(passkey-|typed-)/.test(p)) { hits.push(p); return new Response("ok"); }
     if (p === "/signed-in") sent.push(String((await req.formData()).get("passwd")));
     return new Response(p === "/signed-in" ? "<title>done</title>signed in" : html, { headers: { "content-type": "text/html" } });
@@ -58,12 +64,17 @@ const L = await import("../src/accounts/login.ts") as Record<string, any>;
 let failed = 0;
 const check = (name: string, pass: boolean, detail: unknown) => { if (!pass) failed++; console.log(`${pass ? "PASS" : "FAIL"} ${name}  (${JSON.stringify(detail)})`); };
 
-async function signIn(mode: string) {
-  hits = []; sent = [];
+/** `open`: the passkey page is open, its request waiting, before the sign-in begins. */
+async function signIn(mode: string, open = false) {
+  hits = []; sent = []; loads = [];
   const tab = await (await fetch(`${BASE}/json/new?${encodeURIComponent(`${ID}/username?mode=${mode}`)}`, { method: "PUT" })).json() as { id: string };
   await Bun.sleep(800);
   const onTab = <T>(fn: (s: any) => Promise<T>) => resolveTarget(tab.id).then((t) => withConn(t.wsUrl, fn));
   const deps = { ...REAL_DEPS, resolveCredential: async () => ({ cred: { origin: ID, username: USER, getSecret: () => SENTINEL } }), confirmInjection: async () => true, siblingHosts: undefined, log: () => {} } as any;
+  if (open) {
+    await onTab((s) => s("Runtime.evaluate", { expression: "document.querySelector('form').submit()" }));
+    await Bun.sleep(1_500);
+  }
   const f = L.makeFillers(tab.id, "example.test", "fixture", deps);
   const clock = { sleep: (ms: number) => Bun.sleep(ms), now: () => Date.now() };
   // Before the fix there was no pageDeps: the same wiring by hand, so the old version can be run too.
@@ -77,7 +88,7 @@ async function signIn(mode: string) {
   await Bun.sleep(500);
   const armed = await onTab((s) => s("Runtime.evaluate", { expression: "Object.getOwnPropertyNames(window).some(k=>k.startsWith('__apinj'))||!/native code/.test(CredentialsContainer.prototype.get)", returnByValue: true })).then((x: any) => x.result.value);
   await fetch(`${BASE}/json/close/${tab.id}`);
-  return { r, s: Math.round((Date.now() - t0) / 1000), sent: sent.length, exact: sent.every((x) => x === SENTINEL), hits: [...hits], armed };
+  return { r, s: Math.round((Date.now() - t0) / 1000), sent: sent.length, exact: sent.every((x) => x === SENTINEL), hits: [...hits], loads: [...loads], armed };
 }
 
 try {
@@ -86,7 +97,18 @@ try {
     check(`${mode}: signed in, the password sent once`, x.r.ok && x.sent === 1 && x.exact, x);
     check(`${mode}: the page's own functions were back when the password was typed`, x.hits.includes("/typed-clean") && !x.hits.includes("/typed-armed") && x.armed === false, x.hits);
     check(`${mode}: no passkey used or created`, !x.hits.includes("/passkey-used"), x.hits);
+    if (mode !== "bridge") check(`${mode}: the server saw the passkey page loaded once`, x.loads.join() === "POST", x.loads);
   }
+  for (const mode of ["post", "back"]) {
+    const x = await signIn(mode);
+    check(`${mode}: a passkey page that only accepts POST: signed in, the password sent once`, x.r.ok && x.sent === 1 && x.exact, x);
+    check(`${mode}: the server saw the passkey page loaded once, by POST`, x.loads.join() === "POST", x.loads);
+    check(`${mode}: functions back when typed, no passkey used`, x.hits.includes("/typed-clean") && !x.hits.includes("/typed-armed") && !x.hits.includes("/passkey-used") && x.armed === false, x.hits);
+  }
+  const open = await signIn("links", true);
+  check("open before the run: loaded again once, then signed in", open.r.ok && open.sent === 1 && open.exact && open.loads.length === 2 && open.armed === false && !open.hits.includes("/typed-armed") && !open.hits.includes("/passkey-used"), open);
+  const lost = await signIn("post", true);
+  check("open before the run and only accepts POST: ends saying the reload met an error page", !lost.r.ok && lost.r.reason === "passkey_reload_error_page" && lost.sent === 0 && lost.armed === false && lost.loads.join() === "POST,GET", lost);
   const none = await signIn("none");
   check("none: ends with a clear reason in time", !none.r.ok && none.r.reason === "passkey_page_no_way_out" && none.s < 45 && none.sent === 0 && none.armed === false, none);
   const again = await signIn("again");

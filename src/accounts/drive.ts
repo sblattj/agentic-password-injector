@@ -13,8 +13,8 @@ const ALL_FN =
 // account fact. This module never sees the password or a one-time code: it asks
 // `fill("password")` / `totp()` and gets back {filled, reason?}.
 //
-// What it does by itself is CLICK (and load a waiting passkey page again, see
-// `decline`), and only on the origins it was given
+// What it does by itself is CLICK (and have passkey requests refused, see
+// `refuse` and `decline`), and only on the origins it was given
 // (the IdP's sign-in origin and the device-approval origins), only on buttons
 // whose visible text is on a short allowlist. Anything else is waited out and,
 // if it persists, reported by origin.
@@ -45,13 +45,20 @@ export interface DriverDeps {
   /** On the passkey bridge page only: click its icon-only Back. Falls back to click("back") when absent. */
   back?: () => Promise<boolean>;
   /**
-   * On a passkey page: load it again with its passkey request refused, wait up to `waitMs` for one of `ways`
-   * (or the bridge page's Back), and undo the refusal, within UNDO_MS more. Never uses or creates a passkey. Only called before a password or code was typed.
+   * On a passkey page that shows no way out: wait up to `waitMs` for one of `ways` (or the bridge page's
+   * Back) with its passkey request refused. Without `refuse`, or when the request was waiting before it, the
+   * page is loaded again for that, and without `refuse` the refusal is undone at the end, within UNDO_MS more. Never uses or creates a passkey. Only called before a password or code was typed.
    */
   decline?: (waitMs: number, ways: string[]) => Promise<{ ok: true } | { ok: false; reason: string }>;
   /** Read-only: the first of `texts` on the page, else "". Without it every label costs its own click try. */
   find?: (texts: string[]) => Promise<string>;
-  /** True when nothing `decline` put in the page still acts. Asked right before a password or code is typed. */
+  /**
+   * Refuse passkey requests on the IdP's origins from now on, in every page from its first load. Asked for
+   * again before each page read until a password or code is typed; true while it is in place. Needs `declineOff`.
+   * Without it a waiting passkey page is loaded again by `decline`, which a page reached by a form POST may not survive.
+   */
+  refuse?: () => Promise<boolean>;
+  /** Ends `refuse`; true when nothing it or `decline` put in the browser still acts. Asked right before a password or code is typed, and when the run ends. */
   declineOff?: () => Promise<boolean>;
   /** On an account picker: click the tile for `user`, else "use another account". Never another tile. */
   pick?: (user: string) => Promise<"tile" | "other" | false>;
@@ -74,8 +81,8 @@ export interface DriverDeps {
 export interface DriveOptions {
   signinOrigin: string;
   /**
-   * More origins of the same IdP, never typed into: only allowlisted links are clicked there, and a
-   * waiting passkey page is loaded again with its request refused.
+   * More origins of the same IdP, never typed into: only allowlisted links are clicked there, and
+   * passkey requests are refused.
    */
   signinAltOrigins?: string[];
   /** Where the device code is approved: the start-URL origin and the IdC region's sign-in origin. */
@@ -132,6 +139,8 @@ export const UNDO_MS = 12_000;
 export const MIN_DECLINE_MS = 5_000;
 /** Passkey pages declined per run; one more ends it as `passkey_page_loop`. */
 export const MAX_DECLINES = 2;
+/** With passkey requests refused, a bridge page gets this long to go on by itself, or to show its links, before Back is pressed. */
+export const BRIDGE_GRACE_MS = 5_000;
 /** Reads of a passkey page with no way out before it is declined (about 3s: its links can come late). */
 export const PASSKEY_GRACE_READS = 4;
 /** Default wait on a push page before falling back to a stored TOTP seed. */
@@ -254,6 +263,23 @@ export async function clickButton(send: Send, text: string): Promise<boolean> {
  * run instead of looping.
  */
 export async function drive(d: DriverDeps, o: DriveOptions): Promise<DriveResult> {
+  const refusal: RefusalState = { owed: false };
+  let r: DriveResult;
+  try { r = await drivePages(d, o, refusal); } catch (e) {
+    if (!refusal.owed || await d.declineOff!().catch(() => false)) throw e;
+    d.log?.(`the run broke off: ${String((e as Error)?.message ?? e).slice(0, 200)}`);
+    return { ok: false, reason: "passkey_decline_not_undone", ...(refusal.origin ? { origin: refusal.origin } : {}) };
+  }
+  // Whatever ended the run, nothing of ours stays behind in the browser.
+  const tried = !r.ok && r.reason === "passkey_decline_not_undone"; // asked for just now, in vain
+  if (refusal.owed && !tried && !(await d.declineOff!().catch(() => false))) return { ok: false, reason: "passkey_decline_not_undone", ...(refusal.origin ? { origin: refusal.origin } : {}) };
+  return r;
+}
+
+/** `owed`: `refuse` was asked for and its undo is not confirmed yet. `origin`: the last page read. */
+interface RefusalState { owed: boolean; origin?: string }
+
+async function drivePages(d: DriverDeps, o: DriveOptions, refusal: RefusalState): Promise<DriveResult> {
   const deadline = d.now() + o.timeoutMs;
   const seen = new Map<string, number>();
   let passwordTyped = 0, usernameTyped = 0, codeTyped = 0;
@@ -267,6 +293,7 @@ export async function drive(d: DriverDeps, o: DriveOptions): Promise<DriveResult
   const pushWait = o.pushWaitMs ?? PUSH_WAIT_MS;
   const errSeen = new Set<string>();
   let declines = 0;
+  let refusing = false, refusalOver = !d.refuse || !d.declineOff, bridgeSince = 0;
   let leavingPasskey = false; // on the way from a passkey page to a code or the password
   // Declining loads the page again, so never once something secret was typed: it could be sent twice.
   const mayDecline = () => !!d.decline && passwordTyped === 0 && codeTyped === 0;
@@ -299,7 +326,7 @@ export async function drive(d: DriverDeps, o: DriveOptions): Promise<DriveResult
     if (left < MIN_DECLINE_MS) return { ok: false, reason: "timeout", origin };
     declines++;
     leavingPasskey = true;
-    d.log?.(`passkey page on ${origin} is waiting for a security window: declining it, never using a passkey`);
+    d.log?.(`passkey page on ${origin} shows no other way yet: ${refusing ? "its request is refused, waiting for one" : "declining it"}, never using a passkey`);
     const r = await d.decline!(Math.min(DECLINE_WAIT_MS, left), otherWays()).catch(() => ({ ok: false as const, reason: "passkey_decline_failed" }));
     if (!r.ok) return { ok: false, reason: r.reason, origin };
     walking = true;
@@ -307,9 +334,23 @@ export async function drive(d: DriverDeps, o: DriveOptions): Promise<DriveResult
     for (const k of [...seen.keys()]) if (/\|(passkey|bridge|unknown)\|/.test(k)) seen.delete(k);
     return null;
   };
-  const declineGone = async () => declines === 0 || !d.declineOff || await d.declineOff().catch(() => false);
+  const declineGone = async () => {
+    if ((declines === 0 && !refusal.owed) || !d.declineOff) return true;
+    refusalOver = true;
+    refusing = false;
+    const gone = await d.declineOff().catch(() => false);
+    if (gone) refusal.owed = false;
+    return gone;
+  };
   while (d.now() < deadline) {
     if (d.finished()) return { ok: true };
+    if (!refusalOver) {
+      // Before the page is read or touched, so the page a click leads to is covered from its start.
+      refusal.owed = true;
+      const was: boolean = refusing;
+      refusing = await d.refuse!().catch(() => false);
+      if (refusing !== was) d.log?.(refusing ? "passkey requests on the sign-in pages are refused until a password or code is typed" : "passkey requests are not refused at the moment");
+    }
     let s: PageState | null = null;
     try { s = await d.state(); } catch (e) {
       // CDP errors carry no page content; log each distinct one once so a broken
@@ -323,6 +364,7 @@ export async function drive(d: DriverDeps, o: DriveOptions): Promise<DriveResult
     stateErrors = 0;
     if (!s) { await d.sleep(500); continue; }
     lastOrigin = s.origin;
+    refusal.origin = s.origin;
     const onSignin = s.origin === o.signinOrigin;
     const onApprove = o.approveOrigins.includes(s.origin);
     const key = `${s.origin}|${s.kind}|${s.button ?? ""}`;
@@ -378,11 +420,18 @@ export async function drive(d: DriverDeps, o: DriveOptions): Promise<DriveResult
       if (arrived) {
         if (++bridgeVisits > MAX_BRIDGE_VISITS) return { ok: false, reason: "passkey_bridge_loop", origin: s.origin };
         bridgeBacks = 0;
+        bridgeSince = d.now();
         d.log?.(`passkey bridge page on ${s.origin}: going Back to the account picker, never using a passkey`);
       }
-      // Back first, as it leads to the picker. Another way only when Back did not do it, or after a
-      // decline, when Back can lead right back here.
-      if (mayDecline() && (declines > 0 || bridgeBacks >= MAX_BRIDGE_BACKS) && await clickOtherWay()) continue;
+      if (refusing && mayDecline() && bridgeBacks === 0 && d.now() - bridgeSince < BRIDGE_GRACE_MS) {
+        // It can lead to the passkey page by itself, where the request is refused: no need to start over.
+        seen.set(key, n - 1);
+        await d.sleep(500);
+        continue;
+      }
+      // Back first, as it leads to the picker. Another way only when Back did not do it, or cost
+      // a second try of the user name (there is no third), or after a decline, when Back can lead right back here.
+      if (mayDecline() && (declines > 0 || (refusing && usernameTyped >= 2) || bridgeBacks >= MAX_BRIDGE_BACKS) && await clickOtherWay()) continue;
       if (bridgeBacks >= MAX_BRIDGE_BACKS && mayDecline()) {
         const ended = await declinePage(s.origin);
         if (ended) return ended;
